@@ -29,7 +29,9 @@ class SpatialDiffusionEngine:
         for zone_name, cohort in zones.items():
             if len(cohort) >= 2 and random.random() < 0.45:
                 speaker = random.choice(cohort)
-                listener = random.choice([c for c in cohort if c.name != speaker.name])
+                # Identity, not name: genesis population growth creates name
+                # collisions, and a name filter can empty the listener pool.
+                listener = random.choice([c for c in cohort if c is not speaker])
 
                 topics = [
                     ("BLR-TECH-30 Market Rally", "BULLISH_SENTIMENT"),

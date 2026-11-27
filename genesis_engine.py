@@ -179,6 +179,8 @@ class GenesisEngine:
         self.genesis_citizens: Dict[str, Dict[str, Any]] = {}
         self.events: List[Dict[str, Any]] = []
         self.safe_mode_reason: Optional[str] = None
+        self.births_total = 0
+        self.arrivals_total = 0
         self._load_state()
 
     # -- population surface ----------------------------------------------------
@@ -277,7 +279,12 @@ class GenesisEngine:
         budget = self._budget_ok(8)
         added = 0
         arrivals = min(12, _poisson(self.cfg.arrival_rate_per_window))
-        zones = sorted({p.location for p in self.world.personas.values()}) or ["HSR_Layout_Residences"]
+        # New zones built by the construction engine attract settlers too.
+        construction = getattr(self.world, "construction", None)
+        if construction is not None:
+            zones = construction.zone_choices()
+        else:
+            zones = sorted({p.location for p in self.world.personas.values()}) or ["HSR_Layout_Residences"]
         for i in range(arrivals):
             if added >= budget:
                 return
@@ -319,6 +326,7 @@ class GenesisEngine:
                                        f"{family_type} into {zone}")
             self.events.append({"type": "FAMILY_ARRIVED", "family_id": family_id,
                                 "zone": zone, "members": len(members)})
+            self.arrivals_total += len(members)
 
     def _pairings(self) -> None:
         """Two single adults in the same zone may form a new household."""
@@ -370,6 +378,7 @@ class GenesisEngine:
                 self.store.upsert_family(fam)
             self.events.append({"type": "BIRTH", "citizen": p.id, "name": name,
                                 "family": fam["id"], "zone": zone})
+            self.births_total += 1
 
     def _aging(self) -> None:
         """Bio-clock: advance ages; promote minors to adulthood at 18 bio-years."""
@@ -421,6 +430,8 @@ class GenesisEngine:
             "safe_mode": self.cfg.safe_mode,
             "families": self.families,
             "citizens": self.genesis_citizens,
+            "births_total": self.births_total,
+            "arrivals_total": self.arrivals_total,
         })
         if self.world.tick_count % self.cfg.memory_persist_interval_ticks == 0:
             for p in list(self.world.personas.values())[: self.cfg.population_cap]:
@@ -441,6 +452,8 @@ class GenesisEngine:
         self.cfg.safe_mode = bool(state.get("safe_mode", False))
         self.families = state.get("families", {})
         self.genesis_citizens = state.get("citizens", {})
+        self.births_total = int(state.get("births_total", 0))
+        self.arrivals_total = int(state.get("arrivals_total", 0))
 
     def restore_missing_citizens(self) -> int:
         """After a restart, rebuild every persisted citizen missing from RAM —

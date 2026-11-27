@@ -270,6 +270,30 @@ class LivingWorld:
         except Exception as exc:
             self.genesis = None
             print(f"[genesis] disabled: {exc}")
+        # GENESIS G2-G4: construction, labor, entrepreneurship, education, pets,
+        # planner — all zero-LLM reflex engines, flag-gated with the genesis flag,
+        # each guarded so a failure degrades to the base world, never stops it.
+        self.construction = None
+        self.labor = None
+        self.entrepreneurship = None
+        self.education = None
+        self.pets = None
+        self.planner = None
+        if self.genesis is not None:
+            for attr, module, cls in (
+                ("construction", "construction_engine", "ConstructionEngine"),
+                ("labor", "labor_market_engine", "LaborMarketEngine"),
+                ("entrepreneurship", "entrepreneurship_engine", "EntrepreneurshipEngine"),
+                ("education", "education_engine", "EducationEngine"),
+                ("pets", "pets_engine", "PetsEngine"),
+                ("planner", "city_planner", "CityPlanner"),
+            ):
+                try:
+                    mod = __import__(module, fromlist=[cls])
+                    setattr(self, attr, getattr(mod, cls)(self))
+                except Exception as exc:
+                    setattr(self, attr, None)
+                    print(f"[genesis:{module}] disabled: {exc}")
         self.spatial_grid = SpatialHashGrid(cell_size=115)
         self.update_spatial_index()
 
@@ -1374,6 +1398,31 @@ class LivingWorld:
                                "Genesis Engine", "Demographics", "All_Bengaluru",
                                f"[{ev['type']}] {ev.get('zone', ev.get('name', ''))}", 0.3)
 
+            # GENESIS G2-G4 engine chain (zero-LLM, each guarded, order matters:
+            # demographics -> school market -> jobs -> business churn -> construction
+            # -> pets -> planner conductor reads everything and snapshots metrics).
+            for eng_name, eng in (
+                ("education", self.education), ("labor", self.labor),
+                ("entrepreneurship", self.entrepreneurship),
+                ("construction", self.construction), ("pets", self.pets),
+                ("planner", self.planner),
+            ):
+                if eng is None:
+                    continue
+                try:
+                    eng_res = eng.step()
+                except Exception as exc:
+                    eng_res = {"error": str(exc)}
+                    self.log_event("GENESIS_" + eng_name.upper(), eng_name.title(),
+                                   "Urban Systems", "All_Bengaluru",
+                                   f"{eng_name} engine error: {exc}", 0.1)
+                if eng_res:
+                    genesis_res[eng_name] = eng_res
+                    for ev in eng_res.get("events", [])[-6:]:
+                        self.log_event(ev.get("citizen", ev.get("founder", ev.get("project", "CITY"))),
+                                       eng_name.title(), "Urban Systems", "All_Bengaluru",
+                                       f"[{ev.get('type', 'EVENT')}] {ev.get('zone', ev.get('name', ''))}", 0.3)
+
         # 9. Real-Time Data Harvester Sync
         real_intel = self.realtime_harvester.get_intel()
         if real_intel and "weather" in real_intel:
@@ -1446,6 +1495,14 @@ class LivingWorld:
         if getattr(self, "genesis", None):
             genesis_res["minors_detail"] = self.genesis.step_minors()
             self.genesis.persist()
+            for eng_name in ("education", "labor", "entrepreneurship",
+                             "construction", "pets"):
+                eng = getattr(self, eng_name, None)
+                if eng is not None:
+                    try:
+                        eng.persist()
+                    except Exception:
+                        pass
         self._save_runtime()
         result = self._telemetry(
             tick_summary, macro_econ, conversations, stressor_event, tv_state, social_state,

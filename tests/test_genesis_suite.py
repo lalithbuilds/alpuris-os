@@ -85,6 +85,10 @@ def _build_world(db_path: str, genesis: str = "1", **env_overrides):
         "ALPURIS_POPULATION_CAP": env_overrides.get("ALPURIS_POPULATION_CAP", "140"),
         "ALPURIS_BIRTH_RATE": env_overrides.get("ALPURIS_BIRTH_RATE", "0.9"),
     }
+    # Pass through any other ALPURIS_* override (engine-level tuning knobs).
+    for k, v in env_overrides.items():
+        if k not in env:
+            env[k] = str(v)
     old = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
     try:

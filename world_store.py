@@ -33,7 +33,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Retention: keep the hot event horizon bounded. Older rows are pruned in batches.
 MAX_EVENT_ROWS_DEFAULT = 2_000_000
@@ -109,6 +109,82 @@ MIGRATIONS: Dict[int, List[str]] = {
                     citizen_id TEXT PRIMARY KEY,
                     tick INTEGER NOT NULL,
                     memory_json TEXT NOT NULL
+                )""",
+    ],
+    3: [
+        # GENESIS G2-G4: construction, labor, education, pets, planner metrics.
+        """CREATE TABLE IF NOT EXISTS construction_projects (
+                    id TEXT PRIMARY KEY,
+                    type TEXT NOT NULL,
+                    zone TEXT NOT NULL,
+                    started_tick INTEGER NOT NULL,
+                    eta_tick INTEGER NOT NULL,
+                    cost_inr REAL NOT NULL,
+                    progress REAL NOT NULL DEFAULT 0.0,
+                    status TEXT NOT NULL DEFAULT 'ACTIVE',
+                    completed_tick INTEGER
+                )""",
+        """CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY,
+                    role TEXT NOT NULL,
+                    sector TEXT NOT NULL,
+                    employer_id TEXT NOT NULL,
+                    employer_name TEXT NOT NULL,
+                    zone TEXT NOT NULL,
+                    salary_inr REAL NOT NULL,
+                    filled_by TEXT,
+                    open_since_tick INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'OPEN'
+                )""",
+        """CREATE TABLE IF NOT EXISTS schools (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    zone TEXT NOT NULL,
+                    capacity INTEGER NOT NULL,
+                    enrolled INTEGER NOT NULL DEFAULT 0,
+                    tier TEXT NOT NULL DEFAULT 'MID',
+                    quality REAL NOT NULL DEFAULT 0.5,
+                    fee_inr REAL NOT NULL DEFAULT 0.0,
+                    opened_tick INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'OPEN'
+                )""",
+        """CREATE TABLE IF NOT EXISTS enrollments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    citizen_id TEXT NOT NULL,
+                    school_id TEXT NOT NULL,
+                    enrolled_tick INTEGER NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1
+                )""",
+        """CREATE TABLE IF NOT EXISTS pets (
+                    id TEXT PRIMARY KEY,
+                    species TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    family_id TEXT NOT NULL,
+                    mood TEXT NOT NULL DEFAULT 'PLAYFUL',
+                    born_tick INTEGER NOT NULL,
+                    is_alive INTEGER NOT NULL DEFAULT 1,
+                    died_tick INTEGER
+                )""",
+        """CREATE TABLE IF NOT EXISTS genesis_metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tick INTEGER NOT NULL,
+                    metrics_json TEXT NOT NULL,
+                    timestamp REAL NOT NULL
+                )""",
+        """CREATE TABLE IF NOT EXISTS genesis_entrepreneurship (
+                    company_id INTEGER PRIMARY KEY,
+                    founder_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    sector TEXT NOT NULL,
+                    founded_tick INTEGER NOT NULL,
+                    last_valuation REAL NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'ALIVE',
+                    closed_tick INTEGER
+                )""",
+        """CREATE TABLE IF NOT EXISTS engine_state (
+                    key TEXT PRIMARY KEY,
+                    state_json TEXT NOT NULL,
+                    updated_tick INTEGER NOT NULL DEFAULT 0
                 )""",
     ],
 }
@@ -285,6 +361,22 @@ class WorldStore:
     def load_checkpoint(self) -> Optional[str]:
         row = self.read_one("SELECT state_json FROM world_checkpoint WHERE id = 1")
         return row["state_json"] if row else None
+
+    # -- engine state (generic KV for engine-scoped durability) -------------------
+
+    def save_engine_state(self, key: str, state_json: str, tick: int = 0) -> None:
+        self.enqueue_write(
+            """INSERT INTO engine_state (key, state_json, updated_tick) VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET state_json=excluded.state_json,
+                   updated_tick=excluded.updated_tick""",
+            (key, state_json, tick))
+
+    def load_engine_state(self, key: str) -> Optional[str]:
+        try:
+            row = self.read_one("SELECT state_json FROM engine_state WHERE key = ?", (key,))
+            return row["state_json"] if row else None
+        except Exception:
+            return None
 
     # -- genesis tables ---------------------------------------------------------
 
