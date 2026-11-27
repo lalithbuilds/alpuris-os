@@ -12,8 +12,7 @@ import sqlite3
 import threading
 from typing import Dict, List, Any, Optional, Tuple
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ALPURIS_DB_PATH", os.path.join(PROJECT_ROOT, "world_memory.sqlite"))
+from runtime_paths import DB_PATH
 
 BLOCK_TYPES = {
     "solar_panel": {"category": "energy", "durability": 100, "color": "#10b981", "cost_inr": 8500},
@@ -53,8 +52,10 @@ BLUEPRINTS = {
 
 
 class VoxelWorldGrid:
-    def __init__(self, db_path: str = DB_PATH):
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None):
+        # Resolve at call time: a class-def default would freeze DB_PATH at
+        # first import and ignore any later reconfiguration.
+        self.db_path = db_path or DB_PATH
         self.lock = threading.Lock()
         self._init_db()
 

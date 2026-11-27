@@ -55,6 +55,10 @@ class SpatialDiffusionEngine:
                 new_transmissions.append(t_event)
                 self.active_infections.append(t_event)
 
+        self.active_infections = self.active_infections[-6:]
+        return self.snapshot()
+
+    def snapshot(self) -> Dict[str, Any]:
         return {
             "total_spatial_hops": self.total_transmissions,
             "recent_transmissions": self.active_infections[-6:]

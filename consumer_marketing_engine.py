@@ -25,8 +25,7 @@ import sqlite3
 import threading
 from typing import Dict, List, Any, Optional, Tuple
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ALPURIS_DB_PATH", os.path.join(PROJECT_ROOT, "world_memory.sqlite"))
+from runtime_paths import DB_PATH
 
 SECTORS = [
     "TECH_DEV_TOOL",
@@ -46,8 +45,10 @@ OBJECTIONS = [
 ]
 
 class ConsumerMarketingEngine:
-    def __init__(self, db_path: str = DB_PATH):
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None):
+        # Resolve at call time: a class-def default would freeze DB_PATH at
+        # first import and ignore any later reconfiguration.
+        self.db_path = db_path or DB_PATH
         self.lock = threading.Lock()
         self._init_db()
         self.consumer_profiles: Dict[str, Dict[str, Any]] = {}
@@ -480,7 +481,7 @@ class ConsumerMarketingEngine:
         cid = citizen.id if hasattr(citizen, "id") else citizen.get("citizen_id", "CIT_UNK")
         profile = self.register_or_update_profile(citizen)
         price = float(campaign["price_inr"])
-        wallet = float(getattr(citizen, "wallet_inr", None) or citizen.get("wallet_inr", 25000.0))
+        wallet = float(citizen.get("wallet_inr", 25000.0) or 0.0) if isinstance(citizen, dict) else float(getattr(citizen, "wallet_inr", 0.0) or 0.0)
         name = getattr(citizen, "name", None) or citizen.get("citizen_name", cid)
         role = getattr(citizen, "role", None) or citizen.get("role", "Citizen")
 

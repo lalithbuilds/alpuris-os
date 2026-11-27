@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   metropolis:
     build:
@@ -8,7 +6,7 @@ services:
     container_name: bengaluru-living-metropolis
     restart: unless-stopped
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     environment:
       - PORT=9090
       - HOST=0.0.0.0
@@ -17,10 +15,7 @@ services:
       - path: .env
         required: false
     volumes:
-      - ./workspace:/app/workspace
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9090/api/state"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+      - metropolis_data:/app/data
+
+volumes:
+  metropolis_data:

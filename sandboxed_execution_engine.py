@@ -20,9 +20,7 @@ import resource
 import collections
 from typing import Dict, Any, List, Tuple
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-SANDBOX_DIR = os.environ.get("ALPURIS_SANDBOX_DIR", os.path.join(PROJECT_ROOT, "sandbox"))
-os.makedirs(SANDBOX_DIR, exist_ok=True)
+from runtime_paths import SANDBOX_DIR
 
 FORBIDDEN_MODULES = {
     "os", "subprocess", "shutil", "socket", "ctypes", "pty", "posix",
@@ -112,6 +110,7 @@ class SandboxedExecutionEngine:
 
         # Phase 2: Ephemeral file generation
         file_hash = hashlib.sha256(f"{bounty_id}:{citizen_name}:{time.time()}".encode()).hexdigest()[:12]
+        os.makedirs(SANDBOX_DIR, exist_ok=True)
         script_path = os.path.join(SANDBOX_DIR, f"task_{file_hash}.py")
 
         with open(script_path, "w", encoding="utf-8") as f:

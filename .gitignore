@@ -9,6 +9,8 @@
 *.sqlite*
 *.db
 *.db-journal
+.venv/
+.runtime/
 
 # External Vendor Clones (1.2GB+) & Ephemeral Sandbox
 vendor/

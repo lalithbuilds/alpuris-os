@@ -12,13 +12,13 @@ Drives:
 import time
 import math
 import random
+import ast
 import os
 import sqlite3
 import threading
 from typing import Dict, List, Any, Optional, Tuple
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ALPURIS_DB_PATH", os.path.join(PROJECT_ROOT, "world_memory.sqlite"))
+from runtime_paths import DB_PATH
 
 # Startup archetypes founded by ambitious Bangalore citizens
 STARTUP_TEMPLATES = [
@@ -59,9 +59,11 @@ SCHOOLS = [
 ]
 
 class LifeAndEconomyEngine:
-    def __init__(self, db_path: str = DB_PATH):
-        self.db_path = db_path
-        self.lock = threading.Lock()
+    def __init__(self, db_path: Optional[str] = None):
+        # Resolve at call time: a class-def default would freeze DB_PATH at
+        # first import and ignore any later reconfiguration.
+        self.db_path = db_path or DB_PATH
+        self.lock = threading.RLock()
 
         # In-memory fast state caches
         self.citizen_records: Dict[str, Dict[str, Any]] = {}
@@ -182,7 +184,7 @@ class LifeAndEconomyEngine:
                     "citizen_id": r[0], "citizen_name": r[1], "career_level": r[2],
                     "salary_inr": r[3], "marital_status": r[4], "partner_id": r[5],
                     "partner_name": r[6], "romance_score": r[7], "wedding_tick": r[8],
-                    "children": eval(r[9]) if r[9] else [], "happiness": r[10],
+                    "children": ast.literal_eval(r[9]) if r[9] else [], "happiness": r[10],
                     "initial_net_worth": r[11], "current_net_worth": r[12],
                     "doubling_count": r[13], "company_id": r[14],
                     "vacation_count": r[15], "last_vacation_tick": r[16]
@@ -195,7 +197,7 @@ class LifeAndEconomyEngine:
                 {
                     "id": c[0], "name": c[1], "sector": c[2], "founder_id": c[3],
                     "founder_name": c[4], "valuation_inr": c[5], "revenue_inr": c[6],
-                    "employees": eval(c[7]) if c[7] else [], "created_tick": c[8]
+                    "employees": ast.literal_eval(c[7]) if c[7] else [], "created_tick": c[8]
                 }
                 for c in c_rows
             ]
@@ -634,6 +636,10 @@ class LifeAndEconomyEngine:
                 conn.commit()
                 conn.close()
 
+            return self.get_economic_summary(all_personas)
+
+    def get_economic_summary(self, all_personas: Dict[str, Any]) -> Dict[str, Any]:
+        with self.lock:
             # Rank Forbes Top Wealthiest Citizens
             rich_list = []
             for cid, rec in self.citizen_records.items():
@@ -668,7 +674,7 @@ class LifeAndEconomyEngine:
                         })
 
             return {
-                "macro_gdp": self.macro_gdp,
+                "macro_gdp": dict(self.macro_gdp),
                 "forbes_rich_list": rich_list[:8],
                 "active_startups": self.companies[:6],
                 "active_families": families[:6],

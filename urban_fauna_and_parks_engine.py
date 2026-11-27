@@ -144,6 +144,7 @@ class UrbanFaunaAndParksEngine:
                 }
                 new_interactions.append(interaction)
                 self.recent_interactions.append(interaction)
+                self.recent_interactions = self.recent_interactions[-50:]
 
         # Cats purr and relax
         for cat in self.cats:

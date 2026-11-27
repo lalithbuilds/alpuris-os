@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PORT="${PORT:-9090}"
-HOST="${HOST:-0.0.0.0}"
-INTERVAL="${TICK_INTERVAL_SEC:-3.5}"
-
-echo "⚡ [Metropolis] Launching Bengaluru Living Agent Metropolis OS on http://${HOST}:${PORT}..."
-
-if [ -d ".venv" ]; then
-    source .venv/bin/activate
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+python_bin=python3
+if [ -x .venv/bin/python ]; then
+    python_bin=.venv/bin/python
 fi
 
-exec python3 server.py --port "${PORT}" --host "${HOST}" --interval "${INTERVAL}"
+exec "$python_bin" -u server.py "$@"

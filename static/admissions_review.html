@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admissions Review · Alpuris OS</title>
+<style>
+:root{color-scheme:dark;--bg:#0c141e;--panel:#142230;--line:#31475c;--text:#eaf3fb;--muted:#aac0d4;--accent:#83e1d1;--warn:#f2cb8d}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 Inter,system-ui,sans-serif}main{max-width:1160px;margin:auto;padding:clamp(14px,4vw,44px)}h1,h2,h3,p{margin:0 0 10px}h1{font-size:clamp(28px,5vw,44px);line-height:1.08;letter-spacing:-.045em}h2{font-size:21px}h3{font-size:15px}.eyebrow{color:var(--accent);font-weight:750;font-size:12px;letter-spacing:.12em}p,small,caption{color:var(--muted)}small{display:block}.row{display:flex;align-items:end;gap:10px;flex-wrap:wrap}.split{display:grid;grid-template-columns:1fr 1fr;gap:14px}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0;min-width:0}.notice{padding:10px 12px;border-left:3px solid var(--warn);color:var(--warn);background:#251f1e;margin:12px 0}.tag{display:inline-block;border-radius:6px;background:#284854;color:#c5fcf3;padding:2px 8px;font-weight:650}button,input,select,textarea{font:inherit;color:inherit;background:#10202d;border:1px solid #46607a;border-radius:7px;padding:7px 10px;max-width:100%}button{cursor:pointer;font-weight:650}button:hover,button[aria-pressed=true]{background:#255158;border-color:var(--accent)}button:disabled{opacity:.55;cursor:wait}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}label{display:grid;gap:3px;color:var(--muted);font-size:13px}label.grow{flex:1 1 240px}textarea{width:100%;resize:vertical;min-height:90px}.scroll{overflow:auto}.scroll:focus-visible{outline-offset:0}table{width:100%;border-collapse:collapse;font-size:13px;text-align:left}th,td{padding:8px 9px;border-bottom:1px solid var(--line);vertical-align:top}th{color:#c0d7ec;font-weight:700}td:first-child{font-weight:650}td{min-width:82px}td:last-child{min-width:120px}caption{text-align:left;padding-bottom:8px}.ok{color:var(--accent)}.muted{color:var(--muted)}.warn{color:var(--warn)}details>summary{cursor:pointer;font-weight:650}details[open]>summary{margin-bottom:8px}nav{display:flex;gap:7px;flex-wrap:wrap;margin-top:14px}header{display:grid;gap:8px}a{color:var(--accent)}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0}.metric{background:#0c1a25;border-radius:8px;padding:10px;overflow-wrap:anywhere}.metric strong{display:block;font-size:19px}.metric span{font-size:12px;color:var(--muted)}[hidden]{display:none!important}.range{display:grid;grid-template-columns:1.3fr repeat(3,minmax(0,1fr));gap:6px;align-items:center;margin-top:6px}.range input{width:100%;min-width:0}.range label{font-size:12px}.result{margin-top:10px}.list{margin:8px 0;padding-left:22px}.list li{margin:6px 0}.input-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.foot{margin-top:18px;font-size:12px;color:var(--muted)}
+@media(max-width:640px){.split{grid-template-columns:1fr}.input-grid,.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.card{padding:12px}.row>label{max-width:100%}}
+@media print{:root{color-scheme:light;--bg:white;--panel:white;--line:#cad5df;--text:#152535;--muted:#33485c;--accent:#06564d;--warn:#5f3500}body{font-size:11px}main{padding:0}header,nav,.screen-only,#context,#audit,#simulate,#visibility,#accuracy{display:none!important}#weekly{display:block!important}.card{border:0;padding:0;margin:0}.tag,.notice{background:white;color:#242424}.scroll{overflow:visible}table{font-size:10px}th{color:#152535}td,th{padding:5px}.foot{display:none}}
+</style>
+<main>
+<header>
+<div class="eyebrow">ALPURIS OS · SUPERHOUSE PROPOSAL</div>
+<h1>Admissions Review</h1>
+<p>Compare recorded results, test launch assumptions and prepare a weekly recommendation.</p>
+</header>
+<section id="context" class="card" aria-label="Review settings">
+<div class="row">
+<label>Campus<select id="campus"></select></label>
+<label>Cohort week ending<select id="week"></select></label>
+<label>Minimum enquiries per side<input id="minimum" type="number" min="1" max="10000" value="30"></label>
+<button id="save-review">Save review package</button><button id="demo">Load Rooma demo</button><button id="clear">Clear data</button>
+</div>
+<p class="notice" id="dataset" role="status"></p>
+<details>
+<summary>Import aggregate evidence</summary>
+<p>Save a review package before closing to preserve evidence, selection and notes. Restore it using the same file chooser. Files stay on your device; they are not uploaded. Upload one JSON file. Use the template for field names. Each admissions row represents one campus, source and enquiry cohort week measured at the same cutoff. Set <code>synthetic</code> to true for examples. Set <code>matured</code> only when the agreed follow-up window has closed. Keep all student and parent identifiers out.</p>
+<div class="row"><button id="template">Download blank template</button><button id="example">Download demo data</button><label class="grow">Choose JSON<input id="file" type="file" accept=".json,application/json"></label></div>
+<small id="import-status" role="status"></small>
+</details>
+</section>
+<nav aria-label="Review sections">
+<button data-tab="audit" aria-pressed="true">Source audit</button>
+<button data-tab="simulate" aria-pressed="false">Launch simulation</button>
+<button data-tab="accuracy" aria-pressed="false">Accuracy</button>
+<button data-tab="visibility" aria-pressed="false">Visibility & listings</button>
+<button data-tab="weekly" aria-pressed="false">Weekly verdict</button>
+</nav>
+<section class="card" id="audit">
+<h2>Source audit</h2>
+<p>Enrolments ÷ enquiries for the selected cohort. The benchmark pools the same source and week across the other campuses. An open cohort or small sample stays under review. Recommendations use an approximate two-sided comparison of rates and are for triage. Scale also requires at least five recorded enrolments. Stop requires zero enrolments and at least 80% recorded follow-up.</p>
+<div id="audit-table"></div>
+</section>
+<section class="card" id="simulate" hidden>
+<h2>Launch simulation</h2>
+<p>Enter a low, most likely and high value for each assumption. The simulation samples independent triangular ranges, caps enrolments at seat capacity and compares simulated enrolments with your target.</p>
+<form id="sim-form">
+<div class="input-grid">
+<label>Plan / source<input id="plan" value="Rooma · local outreach" required maxlength="120"></label>
+<label>Proposed spend (₹)<input id="spend" type="number" min="1" max="1000000000" value="60000" required></label>
+<label>Available seats<input id="seats" type="number" min="1" max="1000000" value="30" required></label>
+<label>Target enrolments<input id="target" type="number" min="1" max="1000000" value="15" required></label>
+</div>
+<div id="ranges"></div>
+<div class="row" style="margin-top:10px"><label>Scenarios<select id="runs"><option>10000</option><option>100000</option><option>1000000</option></select></label><label>Reproducible seed<input id="seed" type="number" min="1" max="4294967295" value="2026" required></label><button id="run">Run simulation</button><button id="forecast-export" type="button" disabled>Export forecast row</button></div>
+</form>
+<div id="sim-result" class="result" role="status"></div>
+<small>The assumed cost per enquiry converts spend into enquiry volume. Each sampled rate then converts enquiries to expected enrolments. The percentiles describe this model under your assumptions.</small>
+</section>
+<section class="card" id="accuracy" hidden>
+<h2>Forecast accuracy</h2>
+<p>Compare predictions recorded before the cohort with actuals after the follow-up window closes. The import includes the forecast date, cohort week, source and prediction range.</p>
+<div id="accuracy-summary"></div>
+<div id="accuracy-table"></div>
+</section>
+<section class="card" id="visibility" hidden>
+<h2>Visibility & listings</h2>
+<p>Log the same parent query across ChatGPT, Claude and Gemini. Record the rank only when an answer lists the campus. Keep the screenshot filename or approved evidence reference, capture date and model or surface in each row.</p>
+<div id="visibility-summary"></div>
+<div id="visibility-table"></div>
+<h3 style="margin-top:16px">Listing and competitor evidence</h3>
+<p>Record observed category, rating, review count, rank or competitor activity with the source and date. Listing observations alone do not establish what drove enrolment.</p>
+<div id="listing-table"></div>
+</section>
+<section class="card" id="weekly" hidden>
+<div class="row"><div class="grow"><div class="eyebrow">SUPERHOUSE · WEEKLY REVIEW</div><h2 id="report-title">Weekly verdict</h2></div><button class="screen-only" id="print">Print / save PDF</button></div>
+<div class="notice" id="report-data"></div>
+<h3>Recommendations for leadership</h3><ul class="list" id="verdicts"></ul>
+<h3>Forecast and visibility evidence</h3><p id="report-evidence"></p>
+<h3>Launch scenario</h3><p id="report-scenario"></p>
+<h3>Analyst note</h3><textarea class="screen-only" id="note" maxlength="1000" aria-label="Analyst note" placeholder="Record the assumption to verify or the question for leadership."></textarea><p id="note-print"></p>
+<small>Review owner: strategy adviser. Decisions on strategy, budgets, campaigns and execution stay with the CMD and the operating team.</small>
+</section>
+<p class="foot">Runs in this browser. Imported evidence stays in this tab until you close it, reload, or clear data. Download your original data, forecast row and weekly PDF to keep a record.</p>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const numeric=(value, min=0, max=1e9)=>typeof value==='number' && Number.isFinite(value) && value>=min && value<=max;
+const count=value=>numeric(value) && Number.isInteger(value);
+const str=value=>typeof value==='string' && value.trim().length>0 && value.length<=500;
+const date=value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+  && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value;
+const blank={synthetic:false,label:'Campus evidence',admissions:[],forecasts:[],visibility:[],listings:[]};
+const demo={
+  synthetic:true,label:'Rooma worked example · synthetic data',
+  admissions:[
+    ['APS Rooma','Local outreach',70,44,52,17,42000],['APS Rooma','Paid search',80,33,48,7,48000],
+    ['APS Rooma','Directory listings',65,12,24,1,26000],['APS Rooma','Referrals',12,8,10,4,5000],
+    ['Example Campus B','Local outreach',110,53,81,13,69000],['Example Campus B','Paid search',115,58,83,14,63000],
+    ['Example Campus B','Directory listings',90,49,65,17,51000],['Example Campus B','Referrals',40,31,34,12,12000]
+  ].map(([campus,source,enquiries,qualified,followed_up,enrolled,spend_inr])=>
+    ({campus,source,week:'2026-10-11',enquiries,qualified,followed_up,enrolled,spend_inr,matured:true,window_days:28})),
+  forecasts:[{campus:'APS Rooma',week:'2026-10-11',source:'Local outreach',issued_on:'2026-10-01',p10:9,p50:14,p90:20}],
+  visibility:['ChatGPT','Claude','Gemini'].map((assistant,i)=>({campus:'APS Rooma',week:'2026-10-11',captured_on:'2026-10-11',
+    query:'Which schools should a parent compare in Kanpur?',assistant,model:'Demo response',rank:i===0?6:null,evidence:'Synthetic example'})),
+  listings:[{campus:'APS Rooma',week:'2026-10-11',captured_on:'2026-10-11',surface:'Example school directory',
+    finding:'Review school category and compare coverage with the local shortlist.',evidence:'Synthetic example'}]
+};
+let dataset=demo, forecast=null, runContext=null, worker=null;
+let reviewNotes={};
+const noteKey=()=>JSON.stringify([$ ('campus').value,$ ('week').value]);
+function restoreNote(){ $('note').value=reviewNotes[noteKey()]||''; $('note-print').textContent=$('note').value; }
+const rangeSpecs=[['cpe','Cost per enquiry (₹)',[500,700,1000],1,1e9],['conv','Enquiry → enrolment (%)',[10,19,29],0,100]];
+const format=new Intl.NumberFormat('en-IN',{maximumFractionDigits:1});
+const n=x=>format.format(x), pct=x=>x==null?'—':n(x*100)+'%', money=x=>x==null?'—':'₹'+n(x);
+function download(name,data){
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+  const link=document.createElement('a'); link.href=url; link.download=name; link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),500);
+}
+function validate(d){
+  if(!d || !str(d.label) || typeof d.synthetic!=='boolean') throw Error('Provide a dataset label and set synthetic to true or false.');
+  const row=(r)=>r && str(r.campus) && date(r.week);
+  const validateRows=(key,check,identity)=>{
+    if(!Array.isArray(d[key])) throw Error('Missing '+key+' array.');
+    if(d[key].length>2000) throw Error(key+' exceeds the 2,000-row review limit. Split the file by reporting period.');
+    const seen=new Set();
+    d[key].forEach((r,i)=>{
+      if(!row(r) || !check(r)) throw Error(key+' row '+(i+1)+' has a missing or invalid field.');
+      const id=JSON.stringify(identity(r));
+      if(seen.has(id)) throw Error(key+' row '+(i+1)+' duplicates an existing observation.');
+      seen.add(id);
+    });
+  };
+  validateRows('admissions',r=>str(r.source) && count(r.enquiries) && typeof r.matured==='boolean'
+    && Number.isInteger(r.window_days) && numeric(r.window_days,1,365)
+    && [r.qualified,r.followed_up,r.enrolled].every(x=>count(x) && x<=r.enquiries)
+    && numeric(r.spend_inr),r=>[r.campus,r.week,r.source]);
+  validateRows('forecasts',r=>str(r.source) && date(r.issued_on) && (Date.parse(r.week)-Date.parse(r.issued_on))/86400000>=7
+    && [r.p10,r.p50,r.p90].every(count) && r.p10<=r.p50 && r.p50<=r.p90,r=>[r.campus,r.week,r.source]);
+  validateRows('visibility',r=>['ChatGPT','Claude','Gemini'].includes(r.assistant) && str(r.query) && str(r.model)
+    && date(r.captured_on) && str(r.evidence) && (r.rank===null || (count(r.rank) && r.rank>0)),
+    r=>[r.campus,r.week,r.assistant,r.model,r.query,r.captured_on,r.evidence]);
+  validateRows('listings',r=>str(r.surface) && str(r.finding) && date(r.captured_on) && str(r.evidence),
+    r=>[r.campus,r.week,r.surface,r.finding,r.captured_on,r.evidence]);
+  return d;
+}
+function table(id,heads,rows,empty){
+  const host=$(id); host.replaceChildren();
+  if(!rows.length){const p=document.createElement('p');p.textContent=empty;host.append(p);return;}
+  const wrap=document.createElement('div');wrap.className='scroll';wrap.tabIndex=0;wrap.setAttribute('aria-label',heads[0]+' table');
+  const t=document.createElement('table');const head=t.createTHead().insertRow();
+  for(const name of heads){const cell=document.createElement('th');cell.scope='col';cell.textContent=name;head.append(cell);}
+  const body=t.createTBody();
+  for(const row of rows){const tr=body.insertRow();for(const item of row) tr.insertCell().textContent=item;}
+  wrap.append(t);host.append(wrap);
+}
+function fillSelect(id,values,previous){
+  const select=$(id);select.replaceChildren(...values.map(x=>new Option(x,x)));
+  if(values.includes(previous)) select.value=previous;
+  select.disabled=!values.length;
+}
+function setData(data, kind){
+  dataset=data;forecast=null;runContext=null;reviewNotes={};
+  if(worker){worker.terminate();worker=null;}
+  $('run').disabled=false;$('forecast-export').disabled=true;$('sim-result').textContent='';$('note').value='';$('note-print').textContent='';
+  $('dataset').textContent=kind==='demo'?'Synthetic demo · figures are fictional and for demonstration only.'
+    : kind==='import'?'Imported evidence · '+data.label+' · verify against your approved source records.'
+    :'No data loaded. Import approved aggregate records or load the Rooma demo.';
+  const rows=[...data.admissions,...data.forecasts,...data.visibility,...data.listings];
+  fillSelect('campus',[...new Set(rows.map(r=>r.campus))].sort(),'APS Rooma');
+  setWeeks(rows);
+}
+function setWeeks(rows=[...dataset.admissions,...dataset.forecasts,...dataset.visibility,...dataset.listings]){
+  fillSelect('week',[...new Set(rows.filter(r=>r.campus===$('campus').value).map(r=>r.week))].sort().reverse(),$('week').value);
+  refresh();
+}
+function selection(){return {campus:$('campus').value,week:$('week').value};}
+function rate(num,den){return den>0?num/den:null;}
+function audit(campus,week){
+  const all=dataset.admissions.filter(r=>r.week===week);
+  const min=Math.min(10000,Math.max(1,Number($('minimum').value)||30));
+  return all.filter(r=>r.campus===campus).map(r=>{
+    const peers=all.filter(p=>p.campus!==campus && p.source===r.source && p.matured && p.window_days===r.window_days);
+    const peerN=peers.reduce((a,p)=>a+p.enquiries,0), peerE=peers.reduce((a,p)=>a+p.enrolled,0);
+    const observed=rate(r.enrolled,r.enquiries), benchmark=rate(peerE,peerN);
+    let verdict='Hold';let reason='Wait for the cohort or collect more comparable evidence.';
+    if(r.matured && r.enquiries>=min && peerN>=min){
+      const pooled=(r.enrolled+peerE)/(r.enquiries+peerN);
+      const margin=1.96*Math.sqrt(pooled*(1-pooled)*(1/r.enquiries+1/peerN));
+      const diff=observed-benchmark;
+      const expected=[r.enquiries*pooled,r.enquiries*(1-pooled),peerN*pooled,peerN*(1-pooled)];
+      if(expected.some(x=>x<5)) return {...r,observed,benchmark,peerN,peerCount:peers.length,verdict,reason:'Too few expected outcomes for the comparison rule.'};
+      if(diff>margin && r.enrolled>=5){verdict='Consider scale';reason='Ahead of the comparison rate. Check costs, capacity and attribution before expanding.';}
+      else if(diff < -margin && !r.enrolled && r.followed_up>=r.enquiries*.8){
+        verdict='Consider stop';reason='No recorded enrolments and at least 80% recorded follow-up. Check attribution and data completeness first.';
+      }else if(diff < -margin){verdict='Fix / investigate';reason='Below the comparison rate. Review follow-through, attribution and the source mix.';}
+      else {reason='The rates are too close to separate with this sample.';}
+    }
+    return {...r, observed,benchmark,peerN,peerCount:peers.length,verdict,reason};
+  });
+}
+function latestForecasts(campus,week){
+  return dataset.forecasts.filter(f=>f.campus===campus && f.week<=week).map(f=>{
+    const actual=dataset.admissions.find(r=>r.campus===campus && r.week===f.week && r.source===f.source && r.matured);
+    return {...f,actual:actual?.enrolled};
+  });
+}
+function refresh(){
+  const {campus,week}=selection();
+  const rows=audit(campus,week);
+  table('audit-table',['Source','Enquiries','Qualified','Followed up','Enrolled / rate','Spend','Cost / enrolment','Peer benchmark','Recommendation'],
+    rows.map(r=>[r.source,n(r.enquiries),pct(rate(r.qualified,r.enquiries)),pct(rate(r.followed_up,r.enquiries)),
+      n(r.enrolled)+' · '+pct(r.observed)+(r.matured?'':' · open'),money(r.spend_inr),money(rate(r.spend_inr,r.enrolled)),
+      r.benchmark==null?'No matched peers':pct(r.benchmark)+' · '+n(r.peerN)+' enquiries · '+r.peerCount+' campus(es)',r.verdict+' · '+r.reason]),
+    'No source records for this campus and week.');
+  const forecasts=latestForecasts(campus,week);
+  table('accuracy-table',['Cohort week','Source','Issued','P10 / P50 / P90','Actual','Absolute error','Within range'],
+    forecasts.map(f=>[f.week,f.source,f.issued_on,[f.p10,f.p50,f.p90].join(' / '),f.actual??'Awaiting mature actual',
+      f.actual==null?'—':Math.abs(f.p50-f.actual),f.actual==null?'—':f.actual>=f.p10&&f.actual<=f.p90?'Yes':'No']),
+    'No dated forecasts for this campus through the selected week.');
+  const paired=forecasts.filter(f=>f.actual!=null);
+  const mae=paired.length?paired.reduce((sum,f)=>sum+Math.abs(f.p50-f.actual),0)/paired.length:null;
+  const covered=paired.filter(f=>f.actual>=f.p10 && f.actual<=f.p90).length;
+  $('accuracy-summary').textContent=paired.length
+    ? paired.length+' matched forecasts · Mean absolute error '+n(mae)+' enrolments · '+covered+' within P10–P90'
+    : 'No mature forecast–actual pairs through this week.';
+  const vis=dataset.visibility.filter(r=>r.campus===campus && r.week===week);
+  const listings=dataset.listings.filter(r=>r.campus===campus && r.week===week);
+  const providers=new Set(vis.map(r=>r.assistant));
+  const queries=[...new Set(vis.map(r=>r.query))];
+  table('visibility-summary',['Parent query','ChatGPT','Claude','Gemini'],queries.map(query=>
+    [query,...['ChatGPT','Claude','Gemini'].map(assistant=>{
+      const answers=vis.filter(r=>r.query===query && r.assistant===assistant);
+      const named=answers.filter(r=>r.rank!==null);
+      return answers.length?named.length+'/'+answers.length+' named'+(named.length?' · best rank '+Math.min(...named.map(r=>r.rank)):''):'Not captured';
+    })]),'No matched query observations.');
+  table('visibility-table',['Assistant','Query','Model','Captured','Result','Evidence reference'],
+    vis.map(r=>[r.assistant,r.query,r.model,r.captured_on,r.rank===null?'Absent':'Rank '+r.rank,r.evidence]),
+    'No assistant responses logged for this campus and week.');
+  table('listing-table',['Surface','Captured','Observation','Evidence reference'],
+    listings.map(r=>[r.surface,r.captured_on,r.finding,r.evidence]),'No listing or competitor observations logged.');
+  $('report-title').textContent=campus?campus+' · week ending '+week:'Weekly verdict';
+  $('report-data').textContent=$('dataset').textContent;
+  $('verdicts').replaceChildren();
+  const priority={'Consider stop':0,'Fix / investigate':1,'Consider scale':2,Hold:3};
+  const ranked=rows.slice().sort((a,b)=>priority[a.verdict]-priority[b.verdict] || b.enquiries-a.enquiries);
+  const lines=ranked.length?ranked.slice(0,6).map(r=>r.source+' · '+r.verdict+' · '+pct(r.observed)+' enrolled vs '+pct(r.benchmark)+' peer rate. '+r.reason)
+    :['No source evidence loaded for this review.'];
+  if(ranked.length>6) lines.push((ranked.length-6)+' additional source(s) in the full audit.');
+  for(const line of lines){const li=document.createElement('li');li.textContent=line;$('verdicts').append(li);}
+  const error=paired.length?' Mean absolute error '+n(paired.reduce((s,f)=>s+Math.abs(f.p50-f.actual),0)/paired.length)+' enrolments.':'';
+  $('report-evidence').textContent=paired.length+' forecast(s) matched with mature actuals.'+error+' '+vis.filter(r=>r.rank!==null).length
+    +' shortlist appearances across '+vis.length+' logged answers and '+providers.size+' of 3 assistants. '+listings.length+' listing or competitor observation(s).';
+  $('report-scenario').textContent=forecast && runContext.campus===campus && runContext.week===week
+    ? describeForecast(forecast,runContext.plan):'No scenario completed for this campus and week.';
+}
+for(const [key,label,values,min,max] of rangeSpecs){
+  const row=document.createElement('div');row.className='range';
+  const title=document.createElement('strong');title.textContent=label;row.append(title);
+  for(const [i,name] of ['Low','Most likely','High'].entries()){
+    const field=document.createElement('label');field.textContent=name;
+    const input=document.createElement('input');Object.assign(input,{id:key+i,type:'number',min,max,step:'any',value:values[i],required:true});
+    input.setAttribute('aria-label',label+' · '+name);field.append(input);row.append(field);
+  }
+  $('ranges').append(row);
+}
+function simulateInWorker(){
+  self.onmessage=({data:{draws,seed,spend,seats,target,cpe,conv}})=>{
+    function random(){
+      seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
+      return (seed>>>0)/4294967296;
+    }
+    function triangular([low,mid,high]){
+      if(low===high) return low;
+      const u=random(), split=(mid-low)/(high-low);
+      return u<split ? low+Math.sqrt(u*(high-low)*(mid-low))
+        : high-Math.sqrt((1-u)*(high-low)*(high-mid));
+    }
+    const outcomes=new Uint32Array(draws);
+    let met=0;
+    for(let i=0;i<draws;i++){
+      const enquiries=spend/triangular(cpe);
+      const enrolled=Math.min(seats,Math.round(enquiries*triangular(conv)/100));
+      outcomes[i]=enrolled;if(enrolled>=target) met++;
+    }
+    outcomes.sort();
+    const q=p=>outcomes[Math.floor((draws-1)*p)];
+    postMessage({draws,spend,target,seats,p10:q(.1),p50:q(.5),p90:q(.9),hit:met/draws});
+  };
+}
+function describeForecast(f,name){
+  return name+' · '+n(f.draws)+' scenarios evaluated · P10/P50/P90 '+f.p10+' / '+f.p50+' / '+f.p90
+    +' enrolments · '+pct(f.hit)+' met the '+f.target+'-enrolment target under the supplied assumptions.';
+}
+$('sim-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  if(worker) return;
+  const config=Object.fromEntries(['spend','seats','target','seed'].map(id=>[id,Number($(id).value)]));
+  config.draws=Number($('runs').value);
+  for(const [key,label] of rangeSpecs){
+    config[key]=[0,1,2].map(i=>Number($(key+i).value));
+    if(config[key][0]>config[key][1] || config[key][1]>config[key][2]){
+      $('sim-result').textContent=label+' requires low ≤ most likely ≤ high.';return;
+    }
+  }
+  const plan=$('plan').value.trim();
+  if(!plan){$('sim-result').textContent='Enter a plan or source name.';return;}
+  if(config.target>config.seats){$('sim-result').textContent='The enrolment target exceeds available seats.';return;}
+  forecast=null;runContext={...selection(),plan,config};
+  $('run').disabled=true;$('forecast-export').disabled=true;$('sim-result').textContent='Running scenarios…';refresh();
+  const blob=new Blob(['('+simulateInWorker.toString()+')()'],{type:'text/javascript'});
+  const url=URL.createObjectURL(blob);
+  try{
+    worker=new Worker(url);
+    worker.onmessage=({data})=>{
+      forecast=data;
+      $('sim-result').textContent=describeForecast(data,plan);
+      $('forecast-export').disabled=false;$('run').disabled=false;
+      worker.terminate();worker=null;refresh();
+    };
+    worker.onerror=()=>{
+      worker.terminate();worker=null;$('run').disabled=false;
+      $('sim-result').textContent='The simulation could not run in this browser.';
+    };
+    worker.postMessage(config);
+  }catch(error){$('run').disabled=false;$('sim-result').textContent='The browser blocked the simulation worker.';}
+  finally{URL.revokeObjectURL(url);}
+});
+$('forecast-export').addEventListener('click',()=>{
+  if(!forecast) return;
+  const {campus,config}=runContext;
+  const today=new Date();
+  const issued=[today.getFullYear(),today.getMonth()+1,today.getDate()].map(v=>String(v).padStart(2,'0')).join('-');
+  download('admissions-forecast.json',{
+    campus,source:'',week:'',issued_on:issued,
+    p10:forecast.p10,p50:forecast.p50,p90:forecast.p90,plan:runContext.plan,assumptions:config
+  });
+  $('sim-result').textContent=describeForecast(forecast,runContext.plan)+' Exported. Fill in the exact source and future cohort week before importing the row.';
+});
+$('campus').addEventListener('change',()=>{ setWeeks();restoreNote();});
+$('week').addEventListener('change',()=>{ restoreNote();refresh();});
+$('minimum').addEventListener('input',refresh);
+$('demo').addEventListener('click',()=>setData(demo,'demo'));
+$('clear').addEventListener('click',()=>setData(blank,'blank'));
+$('template').addEventListener('click',()=>download('admissions-template.json',blank));
+$('example').addEventListener('click',()=>download('admissions-demo.json',demo));
+$('note').addEventListener('input',()=>{reviewNotes[noteKey()]=$('note').value; $('note-print').textContent=$('note').value;});
+$('file').addEventListener('change',async event=>{
+  const file=event.target.files[0];if(!file) return;
+  try{
+    if(file.size>5_000_000) throw Error('Use an aggregate JSON file below 5 MB.');
+    const payload=JSON.parse(await file.text());
+    const packaged=payload?.format==='alpuris-review';
+    if(packaged && payload.version!==1) throw Error('Unsupported review package version.');
+    const data=validate(packaged?payload.dataset:payload);
+    const review=packaged?payload.review:null;
+    if(packaged && (!review || !Number.isInteger(review.minimum) || review.minimum<1 || review.minimum>10000
+      || typeof review.notes!=='object' || !review.notes || Array.isArray(review.notes)
+      || Object.keys(review.notes).length>2000 || Object.values(review.notes).some(v=>typeof v!=='string'||v.length>10000)
+      || typeof review.campus!=='string' || typeof review.week!=='string')) throw Error('Invalid review settings or notes.');
+    setData(data,data.synthetic?'demo':'import');
+    if(review){
+      reviewNotes=review.notes; $('minimum').value=review.minimum;
+      if([...$('campus').options].some(o=>o.value===review.campus)) $('campus').value=review.campus;
+      setWeeks();
+      if([...$('week').options].some(o=>o.value===review.week)) $('week').value=review.week;
+      restoreNote();refresh();
+    }
+    $('import-status').textContent='Imported '+data.admissions.length+' source rows and '
+      +(data.forecasts.length+data.visibility.length+data.listings.length)+' supporting observations.';
+  }catch(error){$('import-status').textContent='Import rejected: '+error.message;}
+  finally{event.target.value='';}
+});
+document.querySelector('nav').addEventListener('click',event=>{
+  const button=event.target.closest('[data-tab]');if(!button) return;
+  for(const tab of document.querySelectorAll('[data-tab]')){
+    tab.setAttribute('aria-pressed',String(tab===button));$(tab.dataset.tab).hidden=tab!==button;
+  }
+});
+$('save-review').addEventListener('click',()=>{
+  download('admissions-review.json',{format:'alpuris-review',version:1,exported_at:new Date().toISOString(),
+    dataset,review:{...selection(),minimum:Math.min(10000,Math.max(1,Math.trunc(Number($('minimum').value)||30))),notes:reviewNotes}});
+  $('import-status').textContent='Review package saved. Store it securely and import it to resume. Simulation results can be exported separately.';
+});
+$('print').addEventListener('click',()=>window.print());
+validate(demo);
+setData(demo,'demo');
+</script>
+</html>

@@ -154,31 +154,34 @@ python3 -m venv .venv
 source .venv/bin/activate
 
 # Install dependencies & development tools
-pip install -e .
+pip install -e '.[dev]'
 ```
 
 ### Launch the Metropolis Engine
 ```bash
-python3 server.py
+./scripts/run.sh
 ```
-Open your browser at `http://localhost:9090` to enter the living 3D metropolis.
+Open `http://127.0.0.1:9090`. The dashboard listens on this computer only by default.
+Use `./scripts/run.sh --offline` for local simulation without model or live data requests.
+The 2D map remains available when the browser cannot load the 3D libraries or use WebGL.
+Use `--no-auto` to start paused, or `--port 19090` to choose another port.
+
+The simulation stores its history and checkpoints in `world_memory.sqlite` in the checkout.
+It restores the simulation clock, market and core citizen state from the last checkpoint.
+Use SQLite's `.backup` command for a consistent copy while the app is running.
+Set `ALPURIS_DB_PATH` and `ALPURIS_WORKSPACE_DIR` before launch to use another location.
+For Docker Compose, `metropolis_data` persists the database across container recreation.
+Monitor `GET /api/health` for readiness, the last published tick and paused/offline status.
+The dashboard does not provide user authentication; keep it behind a trusted local connection.
 
 ---
 
-## 🧪 Production Test Suite (35 Passed)
+## 🧪 Regression Tests
 
 ```bash
-pytest tests/test_production_suite.py
+./scripts/test.sh
 ```
-```
-============================== test session starts ==============================
-platform darwin -- Python 3.14.6, pytest-9.1.1
-collected 35 items
-
-tests/test_production_suite.py ...............................           [100%]
-
-============================== 35 passed ==============================
-```
+The suite creates temporary simulation state and never connects to a running dashboard or model provider.
 
 ---
 
@@ -188,10 +191,10 @@ tests/test_production_suite.py ...............................           [100%]
 |---|---|---|
 | `/api/world/info` | `GET` | Returns runtime engine metadata, city name, citizen count, and version (`4.5-PRO`). |
 | `/api/events/bus` | `GET` | Returns real-time event bus logs with optional `topic` filtering. |
-| `/api/citizen/profile?id=<id>` | `GET` | Returns complete citizen dossier (wallet, net worth, energy, PIANO thoughts). |
-| `/api/state` | `GET` | Returns full compressed gzip snapshot of world simulation state. |
+| `/api/health` | `GET` | Returns process health, last published tick and offline/pause status. |
+| `/api/citizen/profile?id=<id>` | `GET` | Returns a citizen profile including role, location, wallet and energy. |
+| `/api/state` | `GET` | Returns a full simulation snapshot, with gzip when requested. |
 | `/api/stream` | `GET` | Server-Sent Events (SSE) live telemetry stream broadcast to clients. |
-| `/api/stocks` | `GET` | Real-time market prices, historical candles, and order book. |
 
 ---
 
@@ -201,3 +204,25 @@ tests/test_production_suite.py ...............................           [100%]
 - **Flagship Repository**: [https://github.com/lalithbuilds/alpuris-os](https://github.com/lalithbuilds/alpuris-os)
 - **License**: MIT Open Source License
 - **Copyright**: © 2026 Lalith Alpuri. All rights reserved.
+
+
+### Admissions review operations
+
+This release remains a local, single-user beta. The admissions review accepts aggregate evidence only;
+it does not establish causal channel uplift or replace leadership approval. Synthetic simulations
+are assumption checks, not verified enrolment forecasts.
+
+- Use **Save review package** before closing. The versioned JSON preserves the dataset, campus/week,
+  comparison threshold and per-campus/week notes. Restore it with the JSON file chooser.
+- Export simulations separately; review packages intentionally do not claim to preserve simulation runs.
+- Files remain on the device. Keep exported evidence in approved access-controlled storage.
+- Imports are limited to 5 MB and 2,000 rows per evidence category. Split larger datasets by reporting period.
+- HTTP concurrency is capped at 64 connections, including long-lived event streams; excess connections
+  close immediately. This bounds threads but is not a substitute for a production reverse proxy.
+- Browser regression tests require `python -m playwright install chromium`, or set
+  `ALPURIS_BROWSER_PATH` to an installed Chrome executable. Run `python -m pytest tests -q`.
+
+Before shared production use, validate authentication and role permissions, centralized evidence
+persistence and audit history, backup restoration, TLS deployment, expected concurrent-user load,
+and accuracy against approved real campus cohorts. Docker runtime verification and independent
+security review are still release gates. Do not expose the current local service publicly.

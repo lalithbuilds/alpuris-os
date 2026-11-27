@@ -5,7 +5,7 @@ Bengaluru Living Metropolis OS
 - Multimodal visual critique engine scoring design appeal, legibility, trust, and balance
 """
 
-import base64
+from html import escape
 import random
 from typing import Dict, Any, List
 
@@ -41,11 +41,11 @@ class AdCreativeAndVisualEngine:
   <rect x="35" y="30" width="110" height="24" rx="12" fill="{theme['accent']}" opacity="0.2" />
   <text x="45" y="46" fill="{theme['accent']}" font-family="system-ui, sans-serif" font-size="11" font-weight="bold">BANGALORE VERIFIED</text>
 
-  <text x="35" y="100" fill="{theme['text']}" font-family="system-ui, sans-serif" font-size="24" font-weight="900">{product_name[:32]}</text>
+  <text x="35" y="100" fill="{theme['text']}" font-family="system-ui, sans-serif" font-size="24" font-weight="900">{escape(product_name[:32])}</text>
 
   <text x="35" y="135" fill="#94a3b8" font-family="system-ui, sans-serif" font-size="13" font-weight="400">
-    <tspan x="35" dy="0">{pitch[:55]}</tspan>
-    <tspan x="35" dy="20">{pitch[55:110]}</tspan>
+    <tspan x="35" dy="0">{escape(pitch[:55])}</tspan>
+    <tspan x="35" dy="20">{escape(pitch[55:110])}</tspan>
   </text>
 
   <rect x="35" y="210" width="160" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.5" />
@@ -79,4 +79,5 @@ class AdCreativeAndVisualEngine:
             "critique": critique
         }
         self.generated_creatives.append(record)
+        self.generated_creatives = self.generated_creatives[-50:]
         return record

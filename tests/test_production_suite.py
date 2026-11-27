@@ -20,10 +20,21 @@ import queue
 import urllib.request
 import urllib.error
 import threading
+import shutil
+import tempfile
 from http.server import ThreadingHTTPServer
 from typing import Dict, Any, Set
 import unittest
 import pytest
+
+# Isolate tests before importing modules that resolve data paths.
+TEST_DATA = tempfile.TemporaryDirectory(prefix="alpuris-tests-")
+os.environ.update(
+    ALPURIS_OFFLINE="1",
+    ALPURIS_DB_PATH=os.path.join(TEST_DATA.name, "world.sqlite"),
+    ALPURIS_WORKSPACE_DIR=os.path.join(TEST_DATA.name, "workspace"),
+    ALPURIS_SANDBOX_DIR=os.path.join(TEST_DATA.name, "sandbox"),
+)
 
 # Ensure ray_agent_world root and parent directory are on sys.path
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -41,7 +52,15 @@ from world_engine import (  # noqa: E402
 from life_and_economy_engine import LifeAndEconomyEngine  # noqa: E402
 from sandboxed_execution_engine import SandboxedExecutionEngine  # noqa: E402
 import server  # noqa: E402
-from server import WorldHandler, WORLD, WORLD_LOCK, SSE_SUBSCRIBERS, SSE_LOCK, _push_sse  # noqa: E402
+from server import WorldHandler, WORLD_LOCK, SSE_SUBSCRIBERS, SSE_LOCK, _push_sse  # noqa: E402
+
+def setUpModule():
+    # dirs_exist_ok: another suite (or a prior world build) may legitimately
+    # have prepared the workspace via prepare_workspace() before this runs.
+    shutil.copytree(os.path.join(PROJECT_ROOT, "workspace"), WORKSPACE_DIR,
+                    dirs_exist_ok=True)
+    server.initialize_world(auto=False)
+    server.advance_world()
 
 # ---------------------------------------------------------------------------
 # CONSTANTS & SPECIFICATIONS
@@ -155,8 +174,7 @@ class TestWorldEngineStateAndTickIntegrity(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        # Use existing initialized server world to avoid redundant 14s startup ticks
-        cls.world = WORLD
+        cls.world = server.WORLD
         with WORLD_LOCK:
             cls.telemetry = server.LAST_TELEMETRY
 
@@ -397,24 +415,12 @@ class TestHTTPServerEndpoints(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        # Determine if default port 9090 is accessible
-        live_url = "http://127.0.0.1:9090/api/state"
-        try:
-            with urllib.request.urlopen(live_url, timeout=1.5) as resp:
-                if resp.status == 200:
-                    cls.base_url = "http://127.0.0.1:9090"
-                    return
-        except Exception:
-            pass
-
-        # If live server not running, spin up an ephemeral test server
         cls.server_instance = ThreadingHTTPServer(("127.0.0.1", 0), WorldHandler)
         cls.server_instance.daemon_threads = True
         port = cls.server_instance.server_port
         cls.base_url = f"http://127.0.0.1:{port}"
         cls.server_thread = threading.Thread(target=cls.server_instance.serve_forever, daemon=True)
         cls.server_thread.start()
-        time.sleep(0.5)
 
     @classmethod
     def tearDownClass(cls):
@@ -643,21 +649,11 @@ class TestOrnsteinUhlenbeckAndMacroFlow(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        live_url = "http://127.0.0.1:9090/api/state"
-        try:
-            with urllib.request.urlopen(live_url, timeout=1.5) as resp:
-                if resp.status == 200:
-                    cls.base_url = "http://127.0.0.1:9090"
-                    return
-        except Exception:
-            pass
-
         cls.server_instance = ThreadingHTTPServer(("127.0.0.1", 0), WorldHandler)
         cls.server_instance.daemon_threads = True
         cls.base_url = f"http://127.0.0.1:{cls.server_instance.server_port}"
         cls.server_thread = threading.Thread(target=cls.server_instance.serve_forever, daemon=True)
         cls.server_thread.start()
-        time.sleep(0.5)
 
     @classmethod
     def tearDownClass(cls):
@@ -713,6 +709,7 @@ class TestOrnsteinUhlenbeckAndMacroFlow(unittest.TestCase):
         import gzip
         import server
         data = {"tick": 999, "status": "METROPOLIS_OK", "timestamp": time.time()}
+        self.addCleanup(server.update_telemetry_cache, server.LAST_TELEMETRY)
         server.update_telemetry_cache(data)
         self.assertTrue(len(server.LAST_TELEMETRY_GZIP) > 0)
         decompressed = gzip.decompress(server.LAST_TELEMETRY_GZIP).decode("utf-8")

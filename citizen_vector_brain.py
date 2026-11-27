@@ -11,8 +11,9 @@ import time
 from typing import Dict, Any, List, Tuple
 
 class CitizenVectorBrain:
-    def __init__(self, vector_dim: int = 32):
+    def __init__(self, vector_dim: int = 32, history_per_citizen: int = 256):
         self.vector_dim = vector_dim
+        self.history_per_citizen = history_per_citizen
         # citizen_id -> list of (vector, memory_dict)
         self.citizen_memories: Dict[str, List[Tuple[List[float], Dict[str, Any]]]] = {}
 
@@ -42,6 +43,7 @@ class CitizenVectorBrain:
         if citizen_id not in self.citizen_memories:
             self.citizen_memories[citizen_id] = []
         self.citizen_memories[citizen_id].append((vec, record))
+        del self.citizen_memories[citizen_id][:-self.history_per_citizen]
 
     def recall_semantic(self, citizen_id: str, query: str, top_k: int = 3) -> List[Dict[str, Any]]:
         if citizen_id not in self.citizen_memories:

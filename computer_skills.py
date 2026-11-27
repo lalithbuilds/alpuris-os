@@ -13,7 +13,8 @@ CONTAINER_NAME = "claude-computer-use"
 class ComputerInterface:
     def __init__(self, container_name: str = CONTAINER_NAME):
         self.container_name = container_name
-        self._ensure_container_alive()
+        offline = os.environ.get("ALPURIS_OFFLINE", "").lower() in {"1", "true", "yes"}
+        self.available = not offline and self._ensure_container_alive()
 
     def _ensure_container_alive(self) -> bool:
         try:
@@ -27,6 +28,8 @@ class ComputerInterface:
 
     def execute_bash(self, command: str) -> Tuple[int, str]:
         """Runs a bash command inside the persona's virtual computer."""
+        if not self.available:
+            return -1, "Virtual desktop unavailable"
         try:
             res = subprocess.run(
                 ["docker", "exec", self.container_name, "bash", "-c", command],

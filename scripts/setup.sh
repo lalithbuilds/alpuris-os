@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 echo "⚡ [Setup] Initializing Bengaluru Living Agent Metropolis OS..."
 

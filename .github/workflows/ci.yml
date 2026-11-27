@@ -35,9 +35,12 @@ jobs:
       run: |
         ruff check --select E,F,W --ignore E501,F401,F841 .
 
+    - name: Install browser for admissions regression tests
+      run: python -m playwright install --with-deps chromium
+
     - name: Execute Production Regression Tests
       run: |
-        python -m pytest tests/test_production_suite.py -v
+        python -m pytest tests -v
 
   docker:
     name: Docker Containerization Build Test

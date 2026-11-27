@@ -23,9 +23,13 @@ ENV_PATH = os.path.join(os.path.dirname(__file__), ".env")
 if os.path.exists(ENV_PATH):
     with open(ENV_PATH, "r") as f:
         for line in f:
-            if line.strip() and not line.startswith("#") and "=" in line:
-                k, v = line.strip().split("=", 1)
-                os.environ[k] = v.strip()
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.removeprefix("export ").split("=", 1)
+                if re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", k.strip()):
+                    os.environ.setdefault(k.strip(), v.strip().strip("'\""))
+
+OFFLINE = os.environ.get("ALPURIS_OFFLINE", "").lower() in {"1", "true", "yes"}
 
 # Multi-Tier Provider Registry
 KRUTRIM_API_KEY = os.environ.get("KRUTRIM_API_KEY", "")
@@ -45,7 +49,7 @@ NVIDIA_URL = os.environ.get("NVIDIA_URL", "https://integrate.api.nvidia.com/v1/c
 GOVERNANCE_MODEL = os.environ.get("GOVERNANCE_MODEL", "openai/gpt-oss-20b")
 
 OMNIROUTE_URL = os.environ.get("OMNIROUTE_URL", "http://localhost:20128/v1/chat/completions")
-OMNIROUTE_API_KEY = os.environ.get("OMNIROUTE_API_KEY", "omniroute-master-key")
+OMNIROUTE_API_KEY = os.environ.get("OMNIROUTE_API_KEY", "")
 OMNIROUTE_MODEL = os.environ.get("OMNIROUTE_MODEL", "nvidia/openai/gpt-oss-20b")
 
 OPENROUTER_KEYS = [k.strip() for k in os.environ.get("OPENROUTER_KEYS", "").split(",") if k.strip()]
@@ -65,13 +69,9 @@ class WorldClock:
         self.minute = start_minute
 
     def advance(self, minutes: int = 15):
-        self.minute += minutes
-        while self.minute >= 60:
-            self.minute -= 60
-            self.hour += 1
-        if self.hour >= 24:
-            self.hour = 0
-            self.day += 1
+        days, clock_minutes = divmod(self.hour * 60 + self.minute + minutes, 1440)
+        self.day += days
+        self.hour, self.minute = divmod(clock_minutes, 60)
 
     def set_time(self, hour: int, minute: int = 0, day: Optional[int] = None):
         self.hour = hour % 24
@@ -242,7 +242,7 @@ def query_nvidia_single(messages: List[Dict[str, str]], model: str = None, max_t
         return None
 
 def query_omniroute_single(messages: List[Dict[str, str]], model: str = None, max_tokens: int = 150, timeout: float = 2.0) -> Optional[str]:
-    if not _check_provider_ready("omniroute"):
+    if not OMNIROUTE_API_KEY or not _check_provider_ready("omniroute"):
         return None
     target_model = model or OMNIROUTE_MODEL
     headers = {
@@ -343,6 +343,8 @@ def query_hybrid_llm(
     timeout: float = 2.8,
     **kwargs
 ) -> str:
+    if OFFLINE:
+        return offline_response(task_type)
     prompt_str = "|".join(m.get("content", "") for m in messages)
     cache_key = hashlib.sha256(f"{task_type}:{prompt_str[:160]}".encode("utf-8")).hexdigest()
     cached = get_cached_response(cache_key)
@@ -435,7 +437,9 @@ def query_hybrid_llm(
         if local_out and len(local_out) > 3:
             return local_out
 
-    # Fast authentic Bengaluru fallback (Zero Stutter)
+    return offline_response(task_type)
+
+def offline_response(task_type: str) -> str:
     if task_type == "dialogue":
         return "Namaskara! Reviewing system telemetry across Bangalore.\nTelemetry looks locked and stable today."
     elif task_type in ("world_thought", "thinking", "architect"):

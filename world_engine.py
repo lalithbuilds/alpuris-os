@@ -19,6 +19,9 @@ import random
 import threading
 import statistics
 import concurrent.futures
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple, Set
 
 try:
@@ -62,9 +65,7 @@ except ModuleNotFoundError:
     from citizen_smartphone_engine import CitizenSmartphoneEngine
     from urban_fauna_and_parks_engine import UrbanFaunaAndParksEngine
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ALPURIS_DB_PATH", os.path.join(PROJECT_ROOT, "world_memory.sqlite"))
-WORKSPACE_DIR = os.environ.get("ALPURIS_WORKSPACE_DIR", os.path.join(PROJECT_ROOT, "workspace"))
+from runtime_paths import DB_PATH, WORKSPACE_DIR, LIVE_SCREEN_PATH, prepare_workspace
 
 # Detailed Bengaluru Spatial Sectors with Real GPS Coordinates
 ZONE_METADATA = {
@@ -208,6 +209,12 @@ class MetropolisEventBus:
 
 class LivingWorld:
     def __init__(self):
+        # The world instance owns its paths: captured once at construction so
+        # later module-global reconfigurations cannot hijack a running world.
+        self.db_path = DB_PATH
+        self.workspace_dir = WORKSPACE_DIR
+        self.live_screen_path = LIVE_SCREEN_PATH
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.computer = ComputerInterface()
         self.clock = WorldClock(start_hour=9, start_minute=0)
         self.x11_lock = threading.Lock()
@@ -218,7 +225,7 @@ class LivingWorld:
         self.world_time = time.time()
         self.last_conversations: List[Dict[str, Any]] = []
         self.chronicle_headlines: List[Dict[str, Any]] = []
-        self.city_bills = list(CITY_BILLS)
+        self.city_bills = [dict(bill) for bill in CITY_BILLS]
         self.bill_voter_ids: Dict[str, Set[str]] = {}
         self.stocks = [dict(s) for s in INITIAL_STOCKS]
         self.weather = dict(WEATHER_STATES[0])
@@ -241,11 +248,28 @@ class LivingWorld:
         self.housing_engine = CitizenHousingEngine()
         self.smartphone_engine = CitizenSmartphoneEngine()
         self.fauna_engine = UrbanFaunaAndParksEngine()
-        os.makedirs(WORKSPACE_DIR, exist_ok=True)
+        prepare_workspace()
+        self.store = None
+        try:
+            from world_store import WorldStore
+            self.store = WorldStore(self.db_path)
+        except Exception as exc:
+            print(f"[world-store] legacy sqlite path active: {exc}")
         self.init_db()
         self._spawn_all_100_citizens()
+        self._restore_runtime()
         self.housing_engine.assign_homes_to_citizens(self.personas)
         self.smartphone_engine.initialize_citizen_phones(self.personas)
+        # GENESIS (self-building world) — flag-gated; any failure degrades to base world
+        self.genesis = None
+        try:
+            from genesis_engine import GenesisEngine, genesis_enabled
+            if genesis_enabled():
+                self.genesis = GenesisEngine(self)
+                self.genesis.restore_missing_citizens()
+        except Exception as exc:
+            self.genesis = None
+            print(f"[genesis] disabled: {exc}")
         self.spatial_grid = SpatialHashGrid(cell_size=115)
         self.update_spatial_index()
 
@@ -279,7 +303,7 @@ class LivingWorld:
 
     def init_db(self):
         with self.db_lock:
-            conn = sqlite3.connect(DB_PATH)
+            conn = sqlite3.connect(self.db_path)
             cur = conn.cursor()
             cur.execute("PRAGMA journal_mode=WAL;")
             cur.execute("""
@@ -309,8 +333,70 @@ class LivingWorld:
                     timestamp REAL
                 )
             """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS world_checkpoint (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    state_json TEXT NOT NULL
+                )
+            """)
             conn.commit()
             conn.close()
+
+    def _restore_runtime(self):
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            checkpoint = conn.execute("SELECT state_json FROM world_checkpoint WHERE id = 1").fetchone()
+            if checkpoint:
+                saved = json.loads(checkpoint[0])
+                self.tick_count = saved["tick"]
+                self.clock.set_time(**saved["clock"])
+                self.weather = saved["weather"]
+                self.stocks = saved["stocks"]
+                self.silk_board_congestion = saved["traffic"]
+                self.life_economy.macro_gdp.update(saved["macro_gdp"])
+                self.city_bills = saved.get("city_bills", self.city_bills)
+                self.bill_voter_ids = {bill: set(voters) for bill, voters in saved.get("bill_voter_ids", {}).items()}
+                self.chronicle_headlines = saved.get("chronicle_headlines", [])
+                self.radio_broadcasts = saved.get("radio_broadcasts", [])
+                for cid, state in saved["citizens"].items():
+                    if cid in self.personas:
+                        for name in ("wallet_inr", "energy", "location", "current_arousal", "last_action"):
+                            setattr(self.personas[cid], name, state[name])
+            # Older databases only stored event and conversation history. Use the
+            # last recorded tick and clock, including any records from an interrupted tick.
+            event = conn.execute("SELECT tick FROM world_events ORDER BY id DESC LIMIT 1").fetchone()
+            conv = conn.execute("SELECT tick, world_time FROM world_conversations ORDER BY id DESC LIMIT 1").fetchone()
+            last_tick = max(self.tick_count, (event[0] or 0) if event else 0, (conv[0] or 0) if conv else 0)
+            if not checkpoint and conv and conv[0] is not None and conv[1]:
+                try:
+                    day, wall_time = conv[1].split(" • ", 1)
+                    parsed = datetime.strptime(wall_time, "%I:%M %p")
+                    self.clock.set_time(hour=parsed.hour, minute=parsed.minute, day=int(day.removeprefix("Day ")))
+                    self.tick_count = conv[0]
+                except ValueError:
+                    pass
+            self.clock.advance(minutes=(last_tick - self.tick_count) * 15)
+            self.tick_count = last_tick
+
+    def _save_runtime(self):
+        fields = ("wallet_inr", "energy", "location", "current_arousal", "last_action")
+        state = {
+            "tick": self.tick_count,
+            "clock": {"hour": self.clock.hour, "minute": self.clock.minute, "day": self.clock.day},
+            "weather": self.weather,
+            "stocks": self.stocks,
+            "traffic": self.silk_board_congestion,
+            "macro_gdp": self.life_economy.macro_gdp,
+            "city_bills": self.city_bills,
+            "bill_voter_ids": {bill: sorted(voters) for bill, voters in self.bill_voter_ids.items()},
+            "chronicle_headlines": self.chronicle_headlines,
+            "radio_broadcasts": self.radio_broadcasts,
+            "citizens": {cid: {name: getattr(p, name) for name in fields} for cid, p in self.personas.items()},
+        }
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO world_checkpoint VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json",
+                (json.dumps(state, allow_nan=False),),
+            )
 
     def _spawn_all_100_citizens(self):
         citizens = [
@@ -461,9 +547,13 @@ class LivingWorld:
             self.personas[pid] = p
 
     def log_event(self, pid: str, name: str, dept: str, zone: str, action: str, arousal: float):
+        store = getattr(self, "store", None)
+        if store is not None:
+            store.log_event(self.tick_count, pid, name, dept, zone, action, arousal)
+            return
         try:
             with self.db_lock:
-                conn = sqlite3.connect(DB_PATH)
+                conn = sqlite3.connect(self.db_path)
                 cur = conn.cursor()
                 cur.execute(
                     """INSERT INTO world_events
@@ -477,9 +567,13 @@ class LivingWorld:
             pass
 
     def log_conversation(self, conv: Dict[str, Any]):
+        store = getattr(self, "store", None)
+        if store is not None:
+            store.log_conversation(self.tick_count, self.clock.get_time_str(), conv)
+            return
         try:
             with self.db_lock:
-                conn = sqlite3.connect(DB_PATH)
+                conn = sqlite3.connect(self.db_path)
                 cur = conn.cursor()
                 cur.execute(
                     """INSERT INTO world_conversations
@@ -496,7 +590,7 @@ class LivingWorld:
     def get_recent_conversations(self, limit: int = 10) -> List[Dict[str, Any]]:
         try:
             with self.db_lock:
-                conn = sqlite3.connect(DB_PATH)
+                conn = sqlite3.connect(self.db_path)
                 cur = conn.cursor()
                 cur.execute(
                     """SELECT tick, world_time, zone, speaker_1, speaker_2, turn_1, turn_2, affinity, timestamp
@@ -525,7 +619,7 @@ class LivingWorld:
     def get_event_count(self) -> int:
         try:
             with self.db_lock:
-                conn = sqlite3.connect(DB_PATH)
+                conn = sqlite3.connect(self.db_path)
                 cur = conn.cursor()
                 cur.execute("SELECT COUNT(*) FROM world_events")
                 cnt = cur.fetchone()[0]
@@ -537,7 +631,7 @@ class LivingWorld:
     def get_recent_events(self, limit: int = 30) -> List[Dict[str, Any]]:
         try:
             with self.db_lock:
-                conn = sqlite3.connect(DB_PATH)
+                conn = sqlite3.connect(self.db_path)
                 cur = conn.cursor()
                 cur.execute(
                     """SELECT tick, persona_id, persona_name, department, zone, action, arousal, timestamp
@@ -829,7 +923,7 @@ class LivingWorld:
             self.chronicle_headlines.pop()
 
         try:
-            fpath = os.path.join(WORKSPACE_DIR, "bengaluru_chronicle_tabloid.md")
+            fpath = os.path.join(self.workspace_dir, "bengaluru_chronicle_tabloid.md")
             with open(fpath, "w") as f:
                 f.write("# 📰 THE BENGALURU CHRONICLE — " + str(chronicle_entry["edition"]) + "\n")
                 f.write("**Editor-in-Chief:** Rhea Kapoor | **City Phase:** " + str(chronicle_entry["circadian_phase"]) + "\n\n")
@@ -920,16 +1014,19 @@ class LivingWorld:
 
         # Computer skills execution
         lower_d = action_desc.lower()
-        if "browser" in lower_d or "read" in lower_d:
+        if self.computer.available and ("browser" in lower_d or "read" in lower_d):
             with self.x11_lock:
-                self.computer.launch_browser("https://news.ycombinator.com")
-            action_desc = f"{action_desc} [Firefox Active]"
-        elif "server" in lower_d or "uptime" in lower_d:
+                result = self.computer.launch_browser("https://news.ycombinator.com")
+            if result.startswith("Browser launched"):
+                action_desc = f"{action_desc} [Firefox Active]"
+        elif self.computer.available and ("server" in lower_d or "uptime" in lower_d):
             res = self.computer.execute_bash("uptime")
-            action_desc = f"{action_desc} [{res[1].strip()[:24]}]"
-        elif "process" in lower_d or "security" in lower_d:
+            if res[0] == 0:
+                action_desc = f"{action_desc} [{res[1].strip()[:24]}]"
+        elif self.computer.available and ("process" in lower_d or "security" in lower_d):
             res = self.computer.execute_bash("ps aux | wc -l")
-            action_desc = f"{action_desc} [{res[1].strip()} procs checked]"
+            if res[0] == 0:
+                action_desc = f"{action_desc} [{res[1].strip()} procs checked]"
 
         p.log_computer_action(action_desc)
         p.perceive(f"Executed at {p.location}: {action_desc}", stress_impact=-0.02)
@@ -1081,6 +1178,9 @@ class LivingWorld:
 
         self.log_event(p.id, p.name, p.department, p.location, action_desc, p.current_arousal)
 
+        return self._citizen_snapshot(p, action_desc, activity_state, venue_name, life_info)
+
+    def _citizen_snapshot(self, p, action_desc, activity_state, venue_name, life_info):
         return {
             "id": p.id,
             "name": p.name,
@@ -1230,9 +1330,12 @@ class LivingWorld:
 
         # 2. Step ALL 100 Citizens Simultaneously in Parallel
         with concurrent.futures.ThreadPoolExecutor(max_workers=60) as executor:
+            genesis = getattr(self, "genesis", None)
+            steppables = [p for p in self.personas.values()
+                          if not (genesis and getattr(p, "is_minor", False))]
             futs = [
                 executor.submit(self._step_single_citizen, p, stressor_event, i)
-                for i, p in enumerate(self.personas.values())
+                for i, p in enumerate(steppables)
             ]
             tick_summary = [f.result() for f in futs]
 
@@ -1251,8 +1354,9 @@ class LivingWorld:
         self._conduct_civic_voting()
 
         # 6. Capture Virtual Actuator Desktop
-        with self.x11_lock:
-            self.computer.capture_screenshot(os.path.join(PROJECT_ROOT, "static", "live_screen.png"))
+        if self.computer.available:
+            with self.x11_lock:
+                self.computer.capture_screenshot(self.live_screen_path)
 
         # 7. Step Real-World Macro-GDP & Economic Accounting Engine (GDP = C + I + G + NX)
         macro_econ = self.life_economy.step_macro_economy(self.personas, self.tick_count)
@@ -1260,6 +1364,15 @@ class LivingWorld:
         # 8. Step Synthetic Consumer Marketing & Diffusion Engine (Bass Diffusion + Wallet Test)
         marketing_res = self.consumer_marketing.step_marketing_diffusion(self.personas, self.tick_count, macro_econ)
         marketing_analytics = self.consumer_marketing.get_campaign_analytics()
+
+        # 8b. GENESIS self-building world: arrivals, pairings, births, aging (flag-gated)
+        genesis_res = None
+        if getattr(self, "genesis", None):
+            genesis_res = self.genesis.step()
+            for ev in genesis_res.get("events", []):
+                self.log_event(ev.get("citizen", ev.get("family_id", "GENESIS")),
+                               "Genesis Engine", "Demographics", "All_Bengaluru",
+                               f"[{ev['type']}] {ev.get('zone', ev.get('name', ''))}", 0.3)
 
         # 9. Real-Time Data Harvester Sync
         real_intel = self.realtime_harvester.get_intel()
@@ -1272,7 +1385,7 @@ class LivingWorld:
         # 10. Step Bengaluru Live Broadcast TV Network (3 Channels)
         recent_fg = None
         try:
-            with sqlite3.connect(DB_PATH) as conn:
+            with sqlite3.connect(self.db_path) as conn:
                 r = conn.execute("SELECT summary_json FROM consumer_focus_groups ORDER BY id DESC LIMIT 1").fetchone()
                 if r:
                     recent_fg = {"summary": json.loads(r[0])}
@@ -1298,13 +1411,6 @@ class LivingWorld:
             recent_fg_audit=recent_fg
         )
         social_state = self.social_os.get_social_state()
-
-        all_arousals = [p.current_arousal for p in self.personas.values()]
-        all_wallets = [p.wallet_inr for p in self.personas.values()]
-        all_energies = [p.energy for p in self.personas.values()]
-        all_onsets = [o for p in self.personas.values() for o in p.onsets] or [2.8]
-
-        blr_tech_index = round(sum(s["price"] for s in self.stocks) * 1.15, 2)
 
         # 3. Step Lifecycle, Spatial Diffusion, Sandbox Execution, and Vector Brain
         lifecycle_res = self.lifecycle_engine.step_lifecycle(self.personas, macro_econ.get("active_startups", []), self.tick_count)
@@ -1335,7 +1441,57 @@ class LivingWorld:
         housing_state = self.housing_engine.step_circadian_residence(self.personas, self.clock.get_circadian_phase_category(), self.tick_count)
         phones_state = self.smartphone_engine.step_phones(self.personas, is_night, self.tick_count)
         fauna_state = self.fauna_engine.step_fauna(self.personas, self.tick_count)
+        for citizen in tick_summary:
+            citizen["wallet_inr"] = round(self.personas[citizen["id"]].wallet_inr, 2)
+        if getattr(self, "genesis", None):
+            genesis_res["minors_detail"] = self.genesis.step_minors()
+            self.genesis.persist()
+        self._save_runtime()
+        result = self._telemetry(
+            tick_summary, macro_econ, conversations, stressor_event, tv_state, social_state,
+            real_intel, marketing_res, marketing_analytics, diffusion_res, housing_state,
+            phones_state, fauna_state, active_count=len(tick_summary),
+        )
+        if genesis_res:
+            result["genesis"] = genesis_res
+        return result
 
+    def snapshot(self):
+        """Build the first dashboard response without running a simulation tick."""
+        citizens = []
+        for p in self.personas.values():
+            record = self.life_economy.citizen_records.get(p.id, {})
+            info = {
+                "marital_status": record.get("marital_status", "SINGLE"),
+                "partner_name": record.get("partner_name"),
+                "children_count": len(record.get("children", [])),
+                "happiness": record.get("happiness", 75.0),
+                "net_worth": record.get("current_net_worth", p.wallet_inr),
+                "doublings": record.get("doubling_count", 0),
+                "has_company": bool(record.get("company_id")),
+            }
+            citizens.append(self._citizen_snapshot(p, p.last_action, "IDLE", p.location, info))
+        return self._telemetry(
+            citizens, self.life_economy.get_economic_summary(self.personas), [], None,
+            self.tv_network.get_all_channels(), self.social_os.get_social_state(),
+            self.realtime_harvester.get_intel(), {}, self.consumer_marketing.get_campaign_analytics(),
+            self.spatial_diffusion.snapshot(),
+            {"total_houses_assigned": len(self.housing_engine.citizen_homes),
+             "citizens_at_home": 0, "citizens_sleeping": 0,
+             "total_rent_collected_inr": f"₹{self.housing_engine.total_rent_collected_inr:,.2f}"},
+            {"total_phones": len(self.smartphone_engine.smartphones), "active_orders": [],
+             "total_upi_volume_inr": f"₹{self.smartphone_engine.total_upi_volume_inr:,.2f}"},
+            {"recent_petting_moments": []},
+        )
+
+    def _telemetry(self, tick_summary, macro_econ, conversations, stressor_event, tv_state, social_state,
+                   real_intel, marketing_res, marketing_analytics, diffusion_res, housing_state,
+                   phones_state, fauna_state, active_count=0):
+        all_arousals = [p.current_arousal for p in self.personas.values()]
+        all_wallets = [p.wallet_inr for p in self.personas.values()]
+        all_energies = [p.energy for p in self.personas.values()]
+        all_onsets = [o for p in self.personas.values() for o in p.onsets] or [2.8]
+        blr_tech_index = round(sum(s["price"] for s in self.stocks) * 1.15, 2)
         telemetry = {
             "city_name": os.getenv("METROPOLIS_SHORT_NAME", "Alpuris"),
             "world_name": os.getenv("METROPOLIS_NAME", "Alpuris OS — Living Agent Metropolis"),
@@ -1355,7 +1511,7 @@ class LivingWorld:
             },
             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
             "total_citizens": len(self.personas),
-            "active_concurrent_models": len(tick_summary),
+            "active_concurrent_models": active_count,
             "execution_mode": "PIANO Dual-Speed Concurrency (System-1 Reflex + System-2 LLM)",
             "zone_coordinates": ZONE_COORDINATES,
             "zone_metadata": ZONE_METADATA,

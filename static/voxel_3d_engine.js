@@ -211,17 +211,17 @@ class VoxelMetropolis3D {
         emitCtx.fillStyle = '#000000';
         emitCtx.fillRect(0, 0, 512, 512);
 
-        const cols = 16;
-        const rows = 32;
+        const cols = 6;
+        const rows = 16;
         const w = 512 / cols;
         const h = 512 / rows;
-        const padX = 3.5;
-        const padY = 2.5;
-
-        const warmColors = ['#fef08a', '#fde047', '#facc15', '#fbbf24', '#f59e0b', '#fed7aa'];
-        const cyanColors = ['#38bdf8', '#00f5ff', '#67e8f9', '#7dd3fc', '#0284c7'];
-        const greenColors = ['#34d399', '#10b981', '#6ee7b7'];
-        const purpleColors = ['#c084fc', '#e879f9', '#a855f7'];
+        const padX = 10;
+        const padY = 7;
+        const litColors = {
+            tech: ['#6492ad', '#79a2b5', '#c4af83'],
+            luxury: ['#d5b57f', '#d9c39c', '#89a3b6'],
+            hospital: ['#9bc6cc', '#b5d3d5', '#7eabaf']
+        }[theme];
 
         for (let r = 0; r < rows; r++) {
             // Horizontal structural spandrel beam
@@ -237,29 +237,11 @@ class VoxelMetropolis3D {
                 const seed = Math.sin(r * 23.7 + c * 47.9 + (theme === 'luxury' ? 91.1 : (theme === 'hospital' ? 44.5 : 12.3))) * 43758.5453;
                 const rand = seed - Math.floor(seed);
                 
-                // ~70% illuminated windows
-                const isLit = rand > 0.30;
+                const isLit = rand > 0.63;
 
                 if (isLit) {
-                    let col;
-                    const sub = (rand * 17) % 1;
-                    if (theme === 'luxury') {
-                        if (sub < 0.65) col = warmColors[Math.floor(sub * 10) % warmColors.length];
-                        else if (sub < 0.85) col = cyanColors[Math.floor(sub * 10) % cyanColors.length];
-                        else col = purpleColors[Math.floor(sub * 10) % purpleColors.length];
-                    } else if (theme === 'hospital') {
-                        if (sub < 0.60) col = '#e0f2fe';
-                        else if (sub < 0.85) col = '#38bdf8';
-                        else col = '#34d399';
-                    } else { // tech
-                        if (sub < 0.45) col = cyanColors[Math.floor(sub * 10) % cyanColors.length];
-                        else if (sub < 0.78) col = warmColors[Math.floor(sub * 10) % warmColors.length];
-                        else if (sub < 0.90) col = greenColors[Math.floor(sub * 10) % greenColors.length];
-                        else col = purpleColors[Math.floor(sub * 10) % purpleColors.length];
-                    }
-
-                    // Diffuse window pane
-                    ctx.fillStyle = col;
+                    const col = litColors[Math.floor(rand * 37) % litColors.length];
+                    ctx.fillStyle = theme === 'luxury' ? '#4a4653' : '#30495c';
                     ctx.fillRect(x, y, pw, ph);
 
                     // Window blinds / interior divider (upper 32% slight shadow)
@@ -283,26 +265,24 @@ class VoxelMetropolis3D {
         const mapTex = new THREE.CanvasTexture(canvas);
         mapTex.wrapS = THREE.RepeatWrapping;
         mapTex.wrapT = THREE.RepeatWrapping;
-        mapTex.repeat.set(1.5, 3.0);
-        mapTex.generateMipmaps = false;
-        mapTex.minFilter = THREE.LinearFilter;
-        mapTex.magFilter = THREE.LinearFilter;
+        mapTex.encoding = THREE.sRGBEncoding;
+        mapTex.minFilter = THREE.LinearMipmapLinearFilter;
+        mapTex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
 
         const emitTex = new THREE.CanvasTexture(emitCanvas);
         emitTex.wrapS = THREE.RepeatWrapping;
         emitTex.wrapT = THREE.RepeatWrapping;
-        emitTex.repeat.set(1.5, 3.0);
-        emitTex.generateMipmaps = false;
-        emitTex.minFilter = THREE.LinearFilter;
-        emitTex.magFilter = THREE.LinearFilter;
+        emitTex.encoding = THREE.sRGBEncoding;
+        emitTex.minFilter = THREE.LinearMipmapLinearFilter;
+        emitTex.anisotropy = mapTex.anisotropy;
 
         const mat = new THREE.MeshStandardMaterial({
             map: mapTex,
             emissiveMap: emitTex,
             emissive: 0xffffff,
-            emissiveIntensity: 1.15,
-            roughness: 0.32,
-            metalness: 0.45
+            emissiveIntensity: 0.6,
+            roughness: 0.56,
+            metalness: 0.18
         });
 
         if (!this.buildingWindowMaterials) this.buildingWindowMaterials = [];
@@ -325,10 +305,18 @@ class VoxelMetropolis3D {
         this.governorAvatar = null;
         this.cameraMode = 'orbit';
         this.keys = {};
-        this.clock = new THREE.Clock();
         this.raycaster = new THREE.Raycaster();
         this.mouse = new THREE.Vector2();
         this.sectorObjects = new Map();
+        this.sectorTargets = [];
+        this.citizenTargets = [];
+        this.architectureMaterials = new Map();
+        this.active = true;
+        this.inViewport = true;
+        this.frameId = null;
+        this.lastFrameAt = 0;
+        this.labelLayoutAt = 0;
+        this.pendingPointer = null;
         this.timeOfDay = 0.35;
         this.audio = new ProceduralAlpurisAudio();
         this.rainParticles = null;
@@ -343,7 +331,6 @@ class VoxelMetropolis3D {
         this.pointLights = [];
         this.particleSystems = [];
         this.cloudMeshes = [];
-        this.streetLights = [];
         this.hoverCitizen = null;
         this.selectedCitizen = null;
         this.tooltipEl = null;
@@ -356,7 +343,9 @@ class VoxelMetropolis3D {
         this.hospitalWindowMat = null;
         this._scratchV1 = new THREE.Vector3();
         this._scratchV2 = new THREE.Vector3();
-        this._scratchV3 = new THREE.Vector3();
+        this._labelPosition = new THREE.Vector3();
+        this._skyTop = new THREE.Color();
+        this._skyBottom = new THREE.Color();
         this._scratchLook = new THREE.Vector3();
 
         // COMPACT, GEOGRAPHICALLY LOGICAL BENGALURU GRID (Zero Gaps, Straight Metro Corridors)
@@ -551,13 +540,16 @@ class VoxelMetropolis3D {
         this.camera = new THREE.PerspectiveCamera(54, width / height, 2, 7000);
         this.camera.position.set(0, 490, 580);
 
-        this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
-        this.renderer.setSize(width, height);
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.0));
-        this.renderer.shadowMap.enabled = false;
+        this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', alpha: false, stencil: false });
+        this.renderer.outputEncoding = THREE.sRGBEncoding;
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        this.renderer.toneMappingExposure = 1.35;
+        this.renderer.toneMappingExposure = 1.15;
+        this.renderer.shadowMap.enabled = true;
+        this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        this.renderer.domElement.style.cssText = 'display:block;width:100%;height:100%';
+        this.renderer.domElement.setAttribute('aria-label', 'Interactive 3D map of Bengaluru');
         this.container.appendChild(this.renderer.domElement);
+        this.onWindowResize();
 
         this.controls = new THREE.OrbitControls(this.camera, this.renderer.domElement);
         this.controls.enableDamping = true;
@@ -567,28 +559,29 @@ class VoxelMetropolis3D {
         this.controls.maxDistance = 2400;
         this.controls.target.set(0, 20, 0);
 
-        // LIGHTING
-        this.ambientLight = new THREE.AmbientLight(0x4a6288, 3.2);
+        // LIGHTING & ATMOSPHERE
+        this.ambientLight = new THREE.AmbientLight(0x4a6288, 2.8);
         this.scene.add(this.ambientLight);
 
-        this.hemiLight = new THREE.HemisphereLight(0xbfe3ff, 0x3d4a34, 2.4);
+        this.hemiLight = new THREE.HemisphereLight(0xbfe3ff, 0x3d4a34, 2.2);
         this.scene.add(this.hemiLight);
 
-        this.sunLight = new THREE.DirectionalLight(0xfff8e7, 5.0);
+        this.sunLight = new THREE.DirectionalLight(0xfff8e7, 4.8);
         this.sunLight.position.set(380, 640, 320);
         this.sunLight.castShadow = true;
-        this.sunLight.shadow.mapSize.set(1024, 1024);
-        this.sunLight.shadow.camera.near = 10;
-        this.sunLight.shadow.camera.far  = 3200;
-        const sd = 750;
-        this.sunLight.shadow.camera.left   = -sd;
-        this.sunLight.shadow.camera.right  =  sd;
-        this.sunLight.shadow.camera.top    =  sd;
-        this.sunLight.shadow.camera.bottom = -sd;
-        this.sunLight.shadow.bias = -0.0003;
+        this.sunLight.shadow.mapSize.width = 2048;
+        this.sunLight.shadow.mapSize.height = 2048;
+        this.sunLight.shadow.camera.near = 100;
+        this.sunLight.shadow.camera.far = 1800;
+        const d = 520;
+        this.sunLight.shadow.camera.left = -d;
+        this.sunLight.shadow.camera.right = d;
+        this.sunLight.shadow.camera.top = d;
+        this.sunLight.shadow.camera.bottom = -d;
+        this.sunLight.shadow.bias = -0.0004;
         this.scene.add(this.sunLight);
 
-        const fillLight = new THREE.DirectionalLight(0x487bb0, 1.8);
+        const fillLight = new THREE.DirectionalLight(0x487bb0, 1.6);
         fillLight.position.set(-350, 300, -280);
         this.scene.add(fillLight);
 
@@ -613,15 +606,48 @@ class VoxelMetropolis3D {
         this.createClouds();
         this.createTooltip();
 
-        window.addEventListener('resize',  () => this.onWindowResize());
+        this.resizeObserver = new ResizeObserver(() => {
+            this.onWindowResize();
+            this.updateRenderLoop();
+        });
+        this.resizeObserver.observe(this.container);
+        this.visibilityObserver = new IntersectionObserver(([entry]) => {
+            this.inViewport = entry.isIntersecting;
+            this.updateRenderLoop();
+        });
+        this.visibilityObserver.observe(this.container);
+        document.addEventListener('visibilitychange', () => this.updateRenderLoop());
+        window.addEventListener('blur', () => { this.keys = {}; });
         window.addEventListener('keydown', (e) => this.onKeyDown(e));
         window.addEventListener('keyup',   (e) => this.onKeyUp(e));
         this.renderer.domElement.addEventListener('click',     (e) => this.onCanvasClick(e));
         this.renderer.domElement.addEventListener('dblclick',  (e) => this.onCanvasDblClick(e));
-        this.renderer.domElement.addEventListener('mousemove', (e) => this.onMouseMove(e));
+        this.renderer.domElement.addEventListener('pointermove', e => {
+            this.pendingPointer = e.pointerType === 'mouse' ? e : null;
+        });
+        this.renderer.domElement.addEventListener('pointerleave', () => this.clearHover());
 
         this.animate = this.animate.bind(this);
-        requestAnimationFrame(this.animate);
+        this.updateRenderLoop();
+    }
+
+    setActive(active) {
+        this.active = active;
+        this.updateRenderLoop();
+    }
+
+    updateRenderLoop() {
+        if (this.active && this.inViewport && !document.hidden && this.container.clientWidth && this.container.clientHeight) {
+            if (this.frameId === null) {
+                this.lastFrameAt = 0;
+                this.frameId = requestAnimationFrame(this.animate);
+            }
+        } else {
+            if (this.frameId !== null) cancelAnimationFrame(this.frameId);
+            this.frameId = null;
+            this.keys = {};
+            this.clearHover();
+        }
     }
 
     createTooltip() {
@@ -669,22 +695,24 @@ class VoxelMetropolis3D {
     }
 
     createClouds() {
-        const cloudMat = new THREE.MeshStandardMaterial({
-            color: 0xffffff, transparent: true, opacity: 0.35, roughness: 0.95
+        const cloudMat = new THREE.MeshBasicMaterial({
+            color: 0xb3d5eb, transparent: true, opacity: 0.13, depthWrite: false
         });
-        for (let i = 0; i < 22; i++) {
+        const cloudGeo = new THREE.SphereGeometry(1, 10, 6);
+        const rng = this._seededRng(208);
+        for (let i = 0; i < 8; i++) {
             const g = new THREE.Group();
-            const numPuffs = 4 + Math.floor(Math.random() * 4);
+            const numPuffs = 3 + Math.floor(rng() * 2);
             for (let p = 0; p < numPuffs; p++) {
-                const r = 24 + Math.random() * 26;
-                const puff = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), cloudMat);
-                puff.position.set((Math.random()-.5)*60, (Math.random()-.5)*12, (Math.random()-.5)*35);
-                puff.scale.y = 0.5;
+                const r = 22 + rng() * 32;
+                const puff = new THREE.Mesh(cloudGeo, cloudMat);
+                puff.position.set((rng() - 0.5) * 76, (rng() - 0.5) * 12, (rng() - 0.5) * 42);
+                puff.scale.set(r, r * 0.28, r);
                 g.add(puff);
             }
-            g.position.set((Math.random()-.5)*1600, 320 + Math.random()*90, (Math.random()-.5)*1600);
+            g.position.set((rng() - 0.5) * 2000, 260 + rng() * 110, -750 - rng() * 350);
             this.scene.add(g);
-            this.cloudMeshes.push({ group: g, speed: 2.0 + Math.random() * 3.0 });
+            this.cloudMeshes.push({ group: g, speed: 2.0 + rng() * 3.0 });
         }
     }
 
@@ -707,16 +735,20 @@ class VoxelMetropolis3D {
     }
 
     createGroundTerrain() {
-        const groundGeo = new THREE.PlaneGeometry(2400, 2400, 1, 1);
+        const groundGeo = new THREE.PlaneGeometry(2600, 2600, 1, 1);
         const groundMat = new THREE.MeshStandardMaterial({
-            color: 0x111a24, roughness: 0.94, metalness: 0.05
+            color: 0x162231,
+            roughness: 0.92,
+            metalness: 0.05
         });
         const ground = new THREE.Mesh(groundGeo, groundMat);
         ground.rotation.x = -Math.PI / 2;
         ground.receiveShadow = true;
         this.scene.add(ground);
 
-        const gridHelper = new THREE.GridHelper(1600, 40, 0x1e3a5f, 0x142334);
+        const gridHelper = new THREE.GridHelper(1600, 40, 0x43566d, 0x43566d);
+        gridHelper.material.transparent = true;
+        gridHelper.material.opacity = 0.24;
         gridHelper.position.y = 0.15;
         this.scene.add(gridHelper);
     }
@@ -864,15 +896,8 @@ class VoxelMetropolis3D {
         this.scene.add(bulbInst);
         this.scene.add(haloInst);
 
-        // Real PointLights at major boulevard crossroads (locked to 9 key hubs for 60 FPS locked perf)
-        [-115, 0, 115].forEach(cx => {
-            [-115, 0, 115].forEach(cz => {
-                const sl = new THREE.PointLight(0xfef08a, 0.0, 52, 1.8);
-                sl.position.set(cx, 13.5, cz);
-                this.scene.add(sl);
-                this.streetLights.push(sl);
-            });
-        });
+        // The instanced ground halos show the street light pools without adding
+        // a point-light calculation for every lit surface in the city.
     }
 
     createCityFillBlocks() {
@@ -915,19 +940,6 @@ class VoxelMetropolis3D {
             const pCol = new THREE.Color(paletteColors[Math.floor(rng() * paletteColors.length)]);
             buildingInst.setColorAt(validBuildings, pCol);
 
-            // Rooftop aviation warning beacons for tall buildings
-            if (bh > 28) {
-                const beaconGeo = new THREE.SphereGeometry(0.75, 6, 6);
-                const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff0033 });
-                const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
-                beaconMesh.position.set(bx, bh + 0.8, bz);
-                this.scene.add(beaconMesh);
-                this.rooftopBeacons.push({
-                    mesh: beaconMesh,
-                    phase: (bx + bz) * 0.1
-                });
-            }
-
             validBuildings++;
         }
         buildingInst.count = validBuildings;
@@ -941,7 +953,7 @@ class VoxelMetropolis3D {
         const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, 480);
         trunkInst.instanceMatrix.setUsage(THREE.StaticDrawUsage);
 
-        const canopyGeo = new THREE.IcosahedronGeometry(5.0, 1);
+        const canopyGeo = new THREE.IcosahedronGeometry(5.0, 0);
         const canopyMat = new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.9 });
         const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, 480);
         canopyInst.instanceMatrix.setUsage(THREE.StaticDrawUsage);
@@ -1051,7 +1063,10 @@ class VoxelMetropolis3D {
             auraMesh.position.y = 0.5;
             group.add(auraMesh);
 
+            const firstBeacon = this.rooftopBeacons.length;
             this.buildSectorArchitecture(key, group, s);
+            const animatedMeshes = new Set(this.rooftopBeacons.slice(firstBeacon).map(beacon => beacon.mesh));
+            this.batchStaticArchitecture(group, animatedMeshes);
 
             // Floating Holographic Cyber Sector Ring & Laser Pillar
             const holoRingGeo = new THREE.TorusGeometry(s.radius * 0.45, 0.45, 6, 32);
@@ -1059,7 +1074,7 @@ class VoxelMetropolis3D {
             const holoRingMat = new THREE.MeshBasicMaterial({
                 color: s.color,
                 transparent: true,
-                opacity: 0.82,
+                opacity: 0.48,
                 blending: THREE.AdditiveBlending
             });
             const holoRing = new THREE.Mesh(holoRingGeo, holoRingMat);
@@ -1070,7 +1085,7 @@ class VoxelMetropolis3D {
             const holoBeamMat = new THREE.MeshBasicMaterial({
                 color: s.color,
                 transparent: true,
-                opacity: 0.16,
+                opacity: 0.07,
                 blending: THREE.AdditiveBlending,
                 depthWrite: false
             });
@@ -1080,8 +1095,9 @@ class VoxelMetropolis3D {
 
             this.sectorHolograms.push({ ring: holoRing, beam: holoBeam, baseH: s.bldgH + 16, rotSpeed: 0.8 + Math.random() * 0.6 });
 
-            const label = this.createTextSprite(s.name, s.color, 14);
-            label.position.set(0, s.bldgH + 24, 0);
+            const labelName = s.name.replace(/^\S+\s/, '').split(' & ')[0];
+            const label = this.createTextSprite(labelName, s.color, { district: true });
+            label.position.set(0, s.bldgH + 29, 0);
             group.add(label);
 
             const hitGeo = new THREE.CylinderGeometry(s.radius, s.radius, s.bldgH + 10, 12);
@@ -1090,22 +1106,83 @@ class VoxelMetropolis3D {
             hitMesh.position.y = (s.bldgH + 10) / 2;
             hitMesh.userData = { type: 'sector', key, name: s.name };
             group.add(hitMesh);
+            this.sectorTargets.push(hitMesh);
 
             this.scene.add(group);
-            this.sectorObjects.set(key, { group, worldX: x, worldZ: z, metadata: s });
+            this.sectorObjects.set(key, { group, label, worldX: x, worldZ: z, metadata: s });
         });
+    }
+
+    batchStaticArchitecture(group, animatedMeshes) {
+        // Merge opaque architecture by shared material within each district.
+        // Keep moving beacons and sorted glass panes as independent objects.
+        const batches = new Map();
+        for (const mesh of group.children) {
+            const material = mesh.material;
+            if (!mesh.isMesh || mesh.isInstancedMesh || !material || material.transparent ||
+                Array.isArray(material) || animatedMeshes.has(mesh) ||
+                !mesh.geometry.attributes.normal || !mesh.geometry.attributes.uv) continue;
+            let parts = batches.get(material);
+            if (!parts) batches.set(material, parts = []);
+            parts.push(mesh);
+        }
+        for (const [material, parts] of batches) {
+            if (parts.length < 2) continue;
+            const vertexCount = parts.reduce((sum, mesh) => sum + mesh.geometry.attributes.position.count, 0);
+            const indexCount = parts.reduce((sum, mesh) => sum + (mesh.geometry.index?.count ?? mesh.geometry.attributes.position.count), 0);
+            const positions = new Float32Array(vertexCount * 3);
+            const normals = new Float32Array(vertexCount * 3);
+            const uvs = new Float32Array(vertexCount * 2);
+            const indices = vertexCount > 65535 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
+            const normalMatrix = new THREE.Matrix3();
+            let vertexOffset = 0;
+            let indexOffset = 0;
+            for (const mesh of parts) {
+                mesh.updateMatrix();
+                normalMatrix.getNormalMatrix(mesh.matrix);
+                const { position, normal, uv } = mesh.geometry.attributes;
+                for (let i = 0; i < position.count; i++) {
+                    this._scratchV1.fromBufferAttribute(position, i).applyMatrix4(mesh.matrix)
+                        .toArray(positions, (vertexOffset + i) * 3);
+                    this._scratchV1.fromBufferAttribute(normal, i).applyNormalMatrix(normalMatrix)
+                        .toArray(normals, (vertexOffset + i) * 3);
+                    uvs[(vertexOffset + i) * 2] = uv.getX(i);
+                    uvs[(vertexOffset + i) * 2 + 1] = uv.getY(i);
+                }
+                const index = mesh.geometry.index;
+                for (let i = 0; i < (index?.count ?? position.count); i++) {
+                    indices[indexOffset++] = vertexOffset + (index ? index.getX(i) : i);
+                }
+                vertexOffset += position.count;
+                for (const child of [...mesh.children]) {
+                    child.applyMatrix4(mesh.matrix);
+                    group.add(child);
+                }
+                group.remove(mesh);
+            }
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+            geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+            geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+            group.add(new THREE.Mesh(geometry, material));
+        }
     }
 
     buildSectorArchitecture(key, group, s) {
         const c = s.color;
-        const glassMat = (col) => new THREE.MeshStandardMaterial({
-            color: col, metalness: 0.95, roughness: 0.08, transparent: true, opacity: 0.78
+        const material = (name, options) => {
+            if (!this.architectureMaterials.has(name)) {
+                this.architectureMaterials.set(name, new THREE.MeshStandardMaterial(options));
+            }
+            return this.architectureMaterials.get(name);
+        };
+        const glassMat = col => material(`glass:${col}`, {
+            color: col, metalness: 0.65, roughness: 0.23, transparent: true, opacity: 0.74
         });
-        const concMat = (col) => new THREE.MeshStandardMaterial({
-            color: col, roughness: 0.58, metalness: 0.25
-        });
-        const emitMat = (col, em) => new THREE.MeshStandardMaterial({
-            color: col, emissive: em, emissiveIntensity: 0.95
+        const concMat = col => material(`concrete:${col}`, { color: col, roughness: 0.58, metalness: 0.2 });
+        const emitMat = (col, em) => material(`light:${col}:${em}`, {
+            color: col, emissive: em, emissiveIntensity: 0.7
         });
 
         if (key === 'Kempegowda_Airport_BLR') {
@@ -2272,8 +2349,9 @@ class VoxelMetropolis3D {
                 wheels.push(wh);
             });
 
-            const busTag = this.createTextSprite(`🚌 ${config.name}`, config.bodyColor, 11);
+            const busTag = this.createTextSprite(config.name, config.bodyColor);
             busTag.position.y = 8.5;
+            busTag.visible = false;
             busGroup.add(busTag);
 
             this.scene.add(busGroup);
@@ -2284,6 +2362,7 @@ class VoxelMetropolis3D {
 
             this.bmtcBuses.push({
                 group: busGroup,
+                label: busTag,
                 wheels,
                 config,
                 isEW,
@@ -2732,6 +2811,26 @@ class VoxelMetropolis3D {
     updateCitizens(personaStates) {
         if (!personaStates || !Array.isArray(personaStates)) return;
 
+        if (!this.citizenGeometry) {
+            this.citizenGeometry = {
+                torso: new THREE.BoxGeometry(4.6, 6.8, 3.2),
+                head: new THREE.BoxGeometry(4, 4, 4),
+                visor: new THREE.BoxGeometry(3.6, 1.2, 0.4),
+                arm: new THREE.BoxGeometry(1.5, 6.4, 1.5).translate(0, -3.2, 0),
+                leg: new THREE.BoxGeometry(1.8, 7.5, 1.8).translate(0, -3.75, 0),
+                ring: new THREE.TorusGeometry(4.4, 0.42, 4, 14),
+                hit: new THREE.CylinderGeometry(6.6, 6.6, 23, 8)
+            };
+            this.citizenMaterials = {
+                skin: new THREE.MeshStandardMaterial({ color: 0xfcd6a7, roughness: 0.5 }),
+                dark: new THREE.MeshStandardMaterial({ color: 0x243448, roughness: 0.6 }),
+                visor: new THREE.MeshBasicMaterial({ color: 0x97d5ea }),
+                hit: new THREE.MeshBasicMaterial({ visible: false }),
+                body: new Map()
+            };
+        }
+        const geometry = this.citizenGeometry;
+        const materials = this.citizenMaterials;
         const DEPT_CONFIG = {
             'Core Architecture':       { color: 0x3b82f6, icon: '⚡' },
             'Systems SRE':             { color: 0x06b6d4, icon: '🛠️' },
@@ -2778,7 +2877,7 @@ class VoxelMetropolis3D {
                 tx = basePos.x + promenadeOffsetX;
                 tz = basePos.z + promenadeOffsetZ;
                 pose = 'transit';
-                spotRot = Math.random() * Math.PI * 2;
+                spotRot = spreadAngle;
             }
 
             const conf = DEPT_CONFIG[p.department] || DEPT_CONFIG['Default'];
@@ -2790,70 +2889,46 @@ class VoxelMetropolis3D {
                 group.position.set(tx, initY, tz);
                 group.rotation.y = spotRot;
 
-                const bodyMat = new THREE.MeshStandardMaterial({
-                    color: cColor,
-                    emissive: cColor,
-                    emissiveIntensity: 0.42,
-                    roughness: 0.35, metalness: 0.2
-                });
-                const skinMat = new THREE.MeshStandardMaterial({ color: 0xfcd34d, roughness: 0.5 });
-                const darkMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.6 });
-
-                const torso = new THREE.Mesh(new THREE.BoxGeometry(4.6, 6.8, 3.2), bodyMat);
+                if (!materials.body.has(cColor)) {
+                    materials.body.set(cColor, new THREE.MeshStandardMaterial({
+                        color: cColor, emissive: cColor, emissiveIntensity: 0.38,
+                        roughness: 0.5, metalness: 0.12
+                    }));
+                }
+                const bodyMat = materials.body.get(cColor);
+                const torso = new THREE.Mesh(geometry.torso, bodyMat);
                 torso.position.y = 8.8;
                 group.add(torso);
 
-                const head = new THREE.Mesh(new THREE.BoxGeometry(4.0, 4.0, 4.0), skinMat);
+                const head = new THREE.Mesh(geometry.head, materials.skin);
                 head.position.y = 14.8;
                 group.add(head);
 
-                const visor = new THREE.Mesh(new THREE.BoxGeometry(3.6, 1.2, 0.4), new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+                const visor = new THREE.Mesh(geometry.visor, materials.visor);
                 visor.position.set(0, 15.0, 2.1);
                 group.add(visor);
 
                 // Pivot arm at shoulder joint (y = 11.5)
-                const armGeo = new THREE.BoxGeometry(1.5, 6.4, 1.5);
-                armGeo.translate(0, -3.2, 0);
-                const lArm = new THREE.Mesh(armGeo, bodyMat);
+                const lArm = new THREE.Mesh(geometry.arm, bodyMat);
                 lArm.position.set(-3.2, 11.5, 0);
                 group.add(lArm);
-                const rArm = new THREE.Mesh(armGeo, bodyMat);
+                const rArm = new THREE.Mesh(geometry.arm, bodyMat);
                 rArm.position.set(3.2, 11.5, 0);
                 group.add(rArm);
 
                 // Pivot leg at hip joint (y = 7.5)
-                const legGeo = new THREE.BoxGeometry(1.8, 7.5, 1.8);
-                legGeo.translate(0, -3.75, 0);
-                const lLeg = new THREE.Mesh(legGeo, darkMat);
+                const lLeg = new THREE.Mesh(geometry.leg, materials.dark);
                 lLeg.position.set(-1.2, 7.5, 0);
                 group.add(lLeg);
-                const rLeg = new THREE.Mesh(legGeo, darkMat);
+                const rLeg = new THREE.Mesh(geometry.leg, materials.dark);
                 rLeg.position.set(1.2, 7.5, 0);
                 group.add(rLeg);
 
-                const beaconGroup = new THREE.Group();
-                const ringGeo = new THREE.TorusGeometry(4.4, 0.42, 8, 28);
                 const ringMat = new THREE.MeshBasicMaterial({ color: cColor });
-                const beaconRing = new THREE.Mesh(ringGeo, ringMat);
+                const beaconRing = new THREE.Mesh(geometry.ring, ringMat);
                 beaconRing.rotation.x = Math.PI / 2;
                 beaconRing.position.y = 0.2;
-                beaconGroup.add(beaconRing);
-
-                const innerDisc = new THREE.Mesh(
-                    new THREE.CircleGeometry(3.8, 24),
-                    new THREE.MeshBasicMaterial({ color: cColor, transparent: true, opacity: 0.45 })
-                );
-                innerDisc.rotation.x = -Math.PI / 2;
-                innerDisc.position.y = 0.22;
-                beaconGroup.add(innerDisc);
-
-                const beamMesh = new THREE.Mesh(
-                    new THREE.CylinderGeometry(3.8, 3.8, 28, 16, 1, true),
-                    new THREE.MeshBasicMaterial({ color: cColor, transparent: true, opacity: 0.18, side: THREE.DoubleSide })
-                );
-                beamMesh.position.y = 14;
-                beaconGroup.add(beamMesh);
-                group.add(beaconGroup);
+                group.add(beaconRing);
 
                 let lifePrefix = '';
                 if (p.has_company) lifePrefix += '👑 ';
@@ -2862,22 +2937,22 @@ class VoxelMetropolis3D {
                 if (p.children_count > 0) lifePrefix += '🍼 ';
 
                 const poseIcon = (pose === 'desk' ? '💻' : (pose === 'cafe' ? '☕' : (pose === 'meeting' ? '🗣️' : (pose === 'darshini' ? '☕' : (pose === 'pub' ? '🍺' : (pose === 'gym_run' || pose === 'gym_lift' ? '🏋️' : (pose === 'park_sit' || pose === 'jog' ? '🌳' : (pose === 'bus_wait' ? '🚌' : conf.icon))))))));
-                const nameTag = this.createTextSprite(`${lifePrefix}${poseIcon} ${p.name || p.id}`, cColor, 12);
+                const nameTag = this.createTextSprite(`${lifePrefix}${poseIcon} ${p.name || p.id}`, cColor);
                 nameTag.position.y = 23;
+                nameTag.visible = false;
                 group.add(nameTag);
 
-                const hitGeo = new THREE.CylinderGeometry(5.5, 5.5, 24, 10);
-                const hitMat = new THREE.MeshBasicMaterial({ visible: false });
-                const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+                const hitMesh = new THREE.Mesh(geometry.hit, materials.hit);
                 hitMesh.position.y = 12;
-                hitMesh.userData = { type: 'citizen', id: p.id, persona: p };
+                hitMesh.userData = { type: 'citizen', id: p.id };
                 group.add(hitMesh);
+                this.citizenTargets.push(hitMesh);
 
                 this.scene.add(group);
 
                 cit = {
                     group, torso, head, lArm, rArm, lLeg, rLeg,
-                    beaconRing, beaconGroup, nameTag, hitMesh,
+                    beaconRing, nameTag,
                     targetX: tx, targetZ: tz,
                     spotRot, pose, venueDesc,
                     currentWaypoint: 0,
@@ -2897,8 +2972,11 @@ class VoxelMetropolis3D {
                 cit.pose = pose;
                 cit.venueDesc = venueDesc;
 
-                if (p.speech_bubble && p.speech_bubble.length > 2 && cit.speechTimer <= 0) {
-                    this.showSpeechBubble(cit, p.speech_bubble);
+                if (p.speech_bubble && p.speech_bubble !== cit.lastSpeech) {
+                    cit.lastSpeech = p.speech_bubble;
+                    if (p.speech_bubble.length > 2 && this.camera.position.distanceToSquared(cit.group.position) < 160 ** 2) {
+                        this.showSpeechBubble(cit, p.speech_bubble);
+                    }
                 }
             }
         });
@@ -2919,40 +2997,96 @@ class VoxelMetropolis3D {
         cit.speechTimer = 6.5;
     }
 
-    createTextSprite(text, colorHex, fontSize = 12) {
+    createTextSprite(text, colorHex, { district = false } = {}) {
         const canvas = document.createElement('canvas');
-        const ctx    = canvas.getContext('2d');
-        canvas.width  = 512;
-        canvas.height = 112;
+        const ctx = canvas.getContext('2d');
+        const scale = 2; // 2x supersampling for high-DPI Retina clarity
+        const baseSize = district ? 34 : 28;
+        const font = `600 ${baseSize * scale}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+        ctx.font = font;
+        const textMetrics = ctx.measureText(text);
+        const textWidth = Math.min(textMetrics.width, 480 * scale);
+        const labelWidth = Math.ceil(textWidth) + 64 * scale;
+        const labelHeight = 68 * scale;
+        canvas.width = labelWidth;
+        canvas.height = labelHeight;
 
-        ctx.fillStyle = 'rgba(11, 18, 30, 0.94)';
+        ctx.fillStyle = district ? 'rgba(10, 22, 36, 0.96)' : 'rgba(10, 22, 36, 0.92)';
         ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(8, 8, 496, 96, 16);
-        else ctx.rect(8, 8, 496, 96);
+        if (ctx.roundRect) ctx.roundRect(4 * scale, 4 * scale, labelWidth - 8 * scale, labelHeight - 8 * scale, 14 * scale);
+        else ctx.rect(4 * scale, 4 * scale, labelWidth - 8 * scale, labelHeight - 8 * scale);
         ctx.fill();
 
-        const hexStr = typeof colorHex === 'number' ? '#' + colorHex.toString(16).padStart(6, '0') : colorHex;
-        ctx.strokeStyle = hexStr;
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(8, 8, 496, 96, 16);
-        else ctx.rect(8, 8, 496, 96);
+        ctx.strokeStyle = district ? 'rgba(56, 189, 248, 0.4)' : 'rgba(56, 189, 248, 0.2)';
+        ctx.lineWidth = 1.5 * scale;
         ctx.stroke();
 
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `bold ${fontSize + 12}px -apple-system, sans-serif`;
-        ctx.textAlign = 'center';
+        const hexStr = typeof colorHex === 'number' ? '#' + colorHex.toString(16).padStart(6, '0') : colorHex;
+        ctx.fillStyle = hexStr;
+        ctx.beginPath();
+        ctx.arc(24 * scale, 34 * scale, (district ? 7 : 5) * scale, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = font;
         ctx.textBaseline = 'middle';
-        ctx.fillText(text, 256, 56);
+        ctx.fillText(text, 42 * scale, 34 * scale, labelWidth - 56 * scale);
 
         const texture = new THREE.CanvasTexture(canvas);
-        texture.generateMipmaps = false;
-        texture.minFilter = THREE.LinearFilter;
+        texture.generateMipmaps = true;
+        texture.minFilter = THREE.LinearMipmapLinearFilter;
         texture.magFilter = THREE.LinearFilter;
-        const mat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false });
+        texture.encoding = THREE.sRGBEncoding;
+        const mat = new THREE.SpriteMaterial({
+            map: texture, transparent: true, depthTest: !district, depthWrite: false, toneMapped: false
+        });
         const spr = new THREE.Sprite(mat);
-        spr.scale.set(44, 10, 1);
+        const size = district ? 14 : 8.5;
+        spr.scale.set(size * (labelWidth / labelHeight), size, 1);
+        if (district) spr.renderOrder = 5;
         return spr;
+    }
+
+    updateMapLabels() {
+        const labels = [];
+        const height = this.viewportHeight;
+        const width = this.viewportWidth;
+        const addLabel = (sprite, priority, minHeight) => {
+            const position = sprite.getWorldPosition(this._labelPosition).project(this.camera);
+            const x = (position.x * 0.5 + 0.5) * width;
+            const y = (0.5 - position.y * 0.5) * height;
+            sprite.visible = false;
+            if (position.z < -1 || position.z > 1 || x < 22 || x > width - 22 || y < 28 || y > height - 35) return;
+            const distance = this._labelPosition.setFromMatrixPosition(sprite.matrixWorld)
+                .distanceTo(this.camera.position);
+            const labelHeight = sprite.scale.y * height / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * distance);
+            if (labelHeight < minHeight) return;
+            const labelWidth = labelHeight * sprite.scale.x / sprite.scale.y;
+            labels.push({ sprite, priority, x, y, w: labelWidth * 0.5 + 6, h: labelHeight * 0.5 + 4 });
+        };
+
+        for (const sector of this.sectorObjects.values()) {
+            const { label, metadata } = sector;
+            addLabel(label, metadata.bldgH > 50 ? 3 : 2, 4);
+        }
+        for (const citizen of this.citizens3D.values()) {
+            const focused = citizen === this.hoverCitizen || citizen === this.targetFollowCitizen;
+            const nearby = this.camera.position.distanceToSquared(citizen.group.position) < 115 ** 2;
+            if (focused || nearby) addLabel(citizen.nameTag, focused ? 5 : 1, 8);
+            else citizen.nameTag.visible = false;
+        }
+        for (const bus of this.bmtcBuses) {
+            if (this.camera.position.distanceToSquared(bus.group.position) < 100 ** 2) addLabel(bus.label, 0, 8);
+            else bus.label.visible = false;
+        }
+        labels.sort((a, b) => b.priority - a.priority);
+        const placed = [];
+        for (const label of labels) {
+            label.sprite.visible = !placed.some(other =>
+                Math.abs(label.x - other.x) < label.w + other.w && Math.abs(label.y - other.y) < label.h + other.h
+            );
+            if (label.sprite.visible) placed.push(label);
+        }
     }
 
     createSpeechBubble(text, colorHex = 0x38bdf8) {
@@ -3069,7 +3203,7 @@ class VoxelMetropolis3D {
 
         this.govWalkCycle = 0;
 
-        const tag = this.createTextSprite('👑 Governor Lalith', 0xf59e0b, 15);
+        const tag = this.createTextSprite('Governor Lalith', 0xf59e0b);
         tag.position.y = 26; this.governorAvatar.add(tag);
 
         const auraGeo = new THREE.SphereGeometry(10, 16, 8);
@@ -3211,22 +3345,21 @@ class VoxelMetropolis3D {
         if (this.lightningFlashFrames && this.lightningFlashFrames > 0) {
             // Lightning strike active: preserve intense illumination burst
         } else {
-            this.sunLight.intensity = sunIntensity;
-            this.ambientLight.intensity = ambIntensity;
-            this.hemiLight.intensity = hemiIntensity;
+            this.sunLight.intensity = sunIntensity * 0.66;
+            this.ambientLight.intensity = ambIntensity * 0.66;
+            this.hemiLight.intensity = hemiIntensity * 0.66;
             this.sunLight.position.copy(this.sunMesh.position);
             this.sunLight.color.setHex(sunHex);
         }
 
         this.pointLights.forEach(pl => { pl.light.intensity = pl.baseIntensity * nightFactor; });
-        this.streetLights.forEach(sl => { sl.intensity = 2.4 * nightFactor; });
         if (this.streetLightHaloInst) {
             this.streetLightHaloInst.visible = nightFactor > 0.08;
             this.streetLightHaloInst.material.opacity = 0.22 * nightFactor;
         }
 
         // Dynamic Circadian Window Modulation: Windows glow brightly at night (up to 1.95x emissive)
-        const winIntensity = 0.35 + nightFactor * 1.55;
+        const winIntensity = 0.16 + nightFactor * 0.78;
         if (this.buildingWindowMaterials && this.buildingWindowMaterials.length > 0) {
             for (let i = 0; i < this.buildingWindowMaterials.length; i++) {
                 this.buildingWindowMaterials[i].emissiveIntensity = winIntensity;
@@ -3239,28 +3372,28 @@ class VoxelMetropolis3D {
         }
     }
 
+    clearHover() {
+        this.pendingPointer = null;
+        this.hoverCitizen = null;
+        this.renderer.domElement.style.cursor = '';
+        this.tooltipEl.style.display = 'none';
+    }
+
+    pick(event, targets) {
+        const bounds = this.renderer.domElement.getBoundingClientRect();
+        if (!bounds.width || !bounds.height) return null;
+        this.mouse.set(
+            (event.clientX - bounds.left) / bounds.width * 2 - 1,
+            1 - (event.clientY - bounds.top) / bounds.height * 2
+        );
+        this.raycaster.setFromCamera(this.mouse, this.camera);
+        return this.raycaster.intersectObjects(targets, false)[0]?.object || null;
+    }
+
     onMouseMove(e) {
         const rect = this.renderer.domElement.getBoundingClientRect();
-        this.mouse.x =  ((e.clientX - rect.left) / rect.width)  * 2 - 1;
-        this.mouse.y = -((e.clientY - rect.top)  / rect.height) * 2 + 1;
-        this.raycaster.setFromCamera(this.mouse, this.camera);
-
-        const citizenGroups = [];
-        this.citizens3D.forEach(c => { if (c.group) citizenGroups.push(c.group); });
-        const hits = this.raycaster.intersectObjects(citizenGroups, true);
-        let foundCit = null;
-
-        for (const hit of hits) {
-            let obj = hit.object;
-            while (obj) {
-                if (obj.userData && obj.userData.type === 'citizen') {
-                    foundCit = this.citizens3D.get(obj.userData.id);
-                    break;
-                }
-                obj = obj.parent;
-            }
-            if (foundCit) break;
-        }
+        const hit = this.pick(e, this.citizenTargets);
+        const foundCit = hit && this.citizens3D.get(hit.userData.id);
 
         if (foundCit) {
             this.renderer.domElement.style.cursor = 'pointer';
@@ -3272,7 +3405,7 @@ class VoxelMetropolis3D {
             const kidsStr = p.children_count > 0 ? ` • 🍼 ${p.children_count} Children` : '';
             const bizBadge = p.has_company ? `<div style="color:#f59e0b; font-size:10px; font-weight:bold; margin-top:2px;">👑 Startup Founder & CEO</div>` : '';
 
-            this.tooltipEl.innerHTML = `
+            if (this.tooltipPersona !== p) this.tooltipEl.innerHTML = `
                 <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #1e293b; padding-bottom:6px; margin-bottom:6px;">
                     <strong style="color:#38bdf8; font-size:13px;">${p.name || p.id}</strong>
                     <span style="background:#1e293b; color:#10b981; padding:2px 6px; border-radius:4px; font-size:10px;">Net Worth: ${nw}</span>
@@ -3281,12 +3414,14 @@ class VoxelMetropolis3D {
                 <div style="color:#f43f5e; font-size:11px; margin-bottom:2px;">${familyStatus}${kidsStr}</div>
                 <div style="color:#a78bfa; font-size:10px; margin-bottom:2px;">😊 Happiness: ${p.happiness || 80}% • Multiplier: ${p.doublings ? (2**p.doublings) + 'x' : '1x'}</div>
                 ${bizBadge}
-                <div style="color:#e2e8f0; font-size:11px; font-style:italic; margin-top:4px;">"${p.action || 'Active in Bengaluru'}"</div>
-                <div style="margin-top:8px; font-size:10px; color:#38bdf8; text-align:center; border-top:1px dashed #334155; padding-top:4px;">📞 Click to Direct Call & View Life Profile</div>
+                <div style="margin-top:8px; font-size:11px; color:#a8dce9;">Select to view profile</div>
             `;
+            this.tooltipPersona = p;
             this.tooltipEl.style.display = 'block';
-            this.tooltipEl.style.left = (e.clientX - rect.left + 14) + 'px';
-            this.tooltipEl.style.top  = (e.clientY - rect.top  + 14) + 'px';
+            const x = Math.min(e.clientX - rect.left + 14, rect.width - this.tooltipEl.offsetWidth - 8);
+            const y = Math.min(e.clientY - rect.top + 14, rect.height - this.tooltipEl.offsetHeight - 8);
+            this.tooltipEl.style.left = Math.max(8, x) + 'px';
+            this.tooltipEl.style.top = Math.max(8, y) + 'px';
         } else {
             this.renderer.domElement.style.cursor = 'default';
             this.hoverCitizen = null;
@@ -3330,49 +3465,13 @@ class VoxelMetropolis3D {
     }
 
     onCanvasClick(e) {
-        const rect = this.renderer.domElement.getBoundingClientRect();
-        this.mouse.x =  ((e.clientX - rect.left) / rect.width)  * 2 - 1;
-        this.mouse.y = -((e.clientY - rect.top)  / rect.height) * 2 + 1;
-        this.raycaster.setFromCamera(this.mouse, this.camera);
-
-        const citizenGroups = [];
-        this.citizens3D.forEach(c => { if (c.group) citizenGroups.push(c.group); });
-        const hits = this.raycaster.intersectObjects(citizenGroups, true);
-        for (const hit of hits) {
-            let obj = hit.object;
-            while (obj) {
-                if (obj.userData && obj.userData.type === 'citizen') {
-                    const citId = obj.userData.id;
-                    this.followCitizen(citId);
-                    if (window.inspectCitizen) window.inspectCitizen(citId);
-                    this.showCitizenDossier(citId);
-                    return;
-                }
-                obj = obj.parent;
-            }
+        const citizen = this.pick(e, this.citizenTargets);
+        if (citizen) {
+            this.showCitizenDossier(citizen.userData.id);
+            return;
         }
-
-        // Sector Raycasting: Click any sector building/plaza to smoothly fly camera there
-        const sectorGroups = [];
-        this.sectorObjects.forEach(s => { if (s.group) sectorGroups.push(s.group); });
-        const sectorHits = this.raycaster.intersectObjects(sectorGroups, true);
-        for (const hit of sectorHits) {
-            let obj = hit.object;
-            while (obj) {
-                if (obj.userData && obj.userData.type === 'sector') {
-                    const sectorKey = obj.userData.key;
-                    this.flyToVenue(sectorKey);
-                    const cue = document.getElementById('autopolis-cue-card');
-                    if (cue) {
-                        cue.innerText = `📍 Gliding into ${obj.userData.name}`;
-                        cue.style.opacity = '1';
-                        setTimeout(() => { if (cue) cue.style.opacity = '0'; }, 3000);
-                    }
-                    return;
-                }
-                obj = obj.parent;
-            }
-        }
+        const sector = this.pick(e, this.sectorTargets);
+        if (sector) this.flyToVenue(sector.userData.key);
     }
 
     onCanvasDblClick(e) {
@@ -3520,9 +3619,9 @@ class VoxelMetropolis3D {
         const badge = document.getElementById('camera-mode-badge');
         if (badge) {
             const labels = {
-                'orbit': '🌐 ORBIT (God View)',
-                'follow': '🎥 3RD PERSON (Follow)',
-                'firstperson': '🚶 1ST PERSON (WASD Eye)'
+                'orbit': 'Orbit view',
+                'follow': 'Follow view',
+                'firstperson': 'First person'
             };
             badge.innerText = labels[this.cameraMode] || this.cameraMode.toUpperCase();
         }
@@ -3565,17 +3664,26 @@ class VoxelMetropolis3D {
     onKeyUp(e) { this.keys[e.key.toLowerCase()] = false; }
 
     onWindowResize() {
-        const w = this.container.clientWidth  || 900;
-        const h = this.container.clientHeight || 680;
-        this.camera.aspect = w / h;
+        const width = this.container.clientWidth;
+        const height = this.container.clientHeight;
+        if (!width || !height || (width === this.viewportWidth && height === this.viewportHeight)) return;
+        this.viewportWidth = width;
+        this.viewportHeight = height;
+        // True high-clarity Retina scaling (up to 2.0x DPR) with hardware acceleration
+        const pixelRatio = Math.min(window.devicePixelRatio || 1, 2.0);
+        this.renderer.setPixelRatio(pixelRatio);
+        this.renderer.setSize(width, height, false);
+        this.camera.aspect = width / height;
         this.camera.updateProjectionMatrix();
-        this.renderer.setSize(w, h);
+        this.labelLayoutAt = 0;
     }
 
-    animate() {
-        requestAnimationFrame(this.animate);
-        if (window.activeViewMode && window.activeViewMode !== '3d') return;
-        const delta = Math.min(this.clock.getDelta(), 0.1);
+    animate(now) {
+        this.frameId = null;
+        if (!this.active || !this.inViewport || document.hidden || !this.container.clientWidth) return;
+        this.frameId = requestAnimationFrame(this.animate);
+        const delta = this.lastFrameAt ? Math.min((now - this.lastFrameAt) / 1000, 0.1) : 1 / 60;
+        this.lastFrameAt = now;
         this.animTime += delta;
         const t = this.animTime;
 
@@ -3964,7 +4072,7 @@ class VoxelMetropolis3D {
             cit.beaconRing.rotation.z += delta * 2.0;
             const isHovered = (this.hoverCitizen === cit);
             const baseScale = isHovered ? 1.4 : 1.0;
-            cit.beaconGroup.scale.setScalar(baseScale + Math.sin(t * 3.0 + cit.walkCycle) * 0.1);
+            cit.beaconRing.scale.setScalar(baseScale + Math.sin(t * 3.0 + cit.walkCycle) * 0.1);
             if (isHovered) {
                 cit.beaconRing.material.color.setHex(0xfacc15);
             } else {
@@ -4007,7 +4115,12 @@ class VoxelMetropolis3D {
                 ps.vel[j].y -= 6 * delta;
             }
             ps.posAttr.needsUpdate = true;
-            if (ps.life <= 0) { this.scene.remove(ps.pts); this.particleSystems.splice(i, 1); }
+            if (ps.life <= 0) {
+                this.scene.remove(ps.pts);
+                ps.pts.geometry.dispose();
+                ps.pts.material.dispose();
+                this.particleSystems.splice(i, 1);
+            }
         }
 
         if (this.isRaining && this.rainParticles) {
@@ -4061,7 +4174,7 @@ class VoxelMetropolis3D {
         }
 
         if (this.governorAvatar) {
-            const spd = 2.4;
+            const spd = 144 * delta;
             let moved = false;
             if (this.keys['w'] || this.keys['arrowup'])    { this.governorAvatar.position.z -= spd; this.governorAvatar.rotation.y = Math.PI;    moved = true; }
             if (this.keys['s'] || this.keys['arrowdown'])  { this.governorAvatar.position.z += spd; this.governorAvatar.rotation.y = 0;          moved = true; }
@@ -4095,7 +4208,10 @@ class VoxelMetropolis3D {
                 this._scratchLook.copy(this._scratchV1).add(this._scratchV2);
                 this.camera.lookAt(this._scratchLook);
             }
-            this.checkProximityHud();
+            if (moved && now - (this.lastProximityAt || 0) > 160) {
+                this.checkProximityHud();
+                this.lastProximityAt = now;
+            }
         }
 
         if (this.cameraMode === 'flythrough' && this.flyThroughState) {
@@ -4133,6 +4249,7 @@ class VoxelMetropolis3D {
                 this.camera.lookAt(fl);
                 this.controls.update();
                 this.flyThroughState = null;
+                this.updateCameraBadge();
             }
         }
 
@@ -4146,10 +4263,18 @@ class VoxelMetropolis3D {
         }
 
         if (this.cameraMode === 'orbit') this.controls.update();
+        if (now >= this.labelLayoutAt) {
+            this.camera.updateMatrixWorld();
+            this.updateMapLabels();
+            if (this.pendingPointer) {
+                const pointer = this.pendingPointer;
+                this.pendingPointer = null;
+                this.onMouseMove(pointer);
+            }
+            this.labelLayoutAt = now + 95;
+        }
         this.renderer.render(this.scene, this.camera);
     }
 }
 
 window.VoxelMetropolis3D = VoxelMetropolis3D;
-
-        
