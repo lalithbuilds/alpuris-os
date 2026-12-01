@@ -25,8 +25,7 @@ import sqlite3
 import threading
 from typing import Dict, List, Any, Optional, Tuple
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ALPURIS_DB_PATH", os.path.join(PROJECT_ROOT, "world_memory.sqlite"))
+from alpuris_paths import DB_PATH
 
 SECTORS = [
     "TECH_DEV_TOOL",
@@ -50,6 +49,7 @@ class ConsumerMarketingEngine:
         self.db_path = db_path
         self.lock = threading.Lock()
         self._init_db()
+        self.prune_history()
         self.consumer_profiles: Dict[str, Dict[str, Any]] = {}
         self.campaigns: Dict[str, Dict[str, Any]] = {}
         self._load_or_bootstrap_state()
@@ -130,6 +130,21 @@ class ConsumerMarketingEngine:
                 )"""
             )
             conn.commit()
+
+    def prune_history(self, transaction_limit: int = 100_000, focus_group_limit: int = 5_000) -> None:
+        """Keep append-only interaction tables bounded; SQLite reuses freed pages."""
+        with self.lock:
+            with sqlite3.connect(self.db_path, timeout=10) as conn:
+                conn.execute(
+                    "DELETE FROM consumer_transactions WHERE id NOT IN "
+                    "(SELECT id FROM consumer_transactions ORDER BY id DESC LIMIT ?)",
+                    (max(0, int(transaction_limit)),),
+                )
+                conn.execute(
+                    "DELETE FROM consumer_focus_groups WHERE id NOT IN "
+                    "(SELECT id FROM consumer_focus_groups ORDER BY id DESC LIMIT ?)",
+                    (max(0, int(focus_group_limit)),),
+                )
 
     def _load_or_bootstrap_state(self):
         with sqlite3.connect(self.db_path) as conn:

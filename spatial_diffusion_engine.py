@@ -54,6 +54,8 @@ class SpatialDiffusionEngine:
                 }
                 new_transmissions.append(t_event)
                 self.active_infections.append(t_event)
+                if len(self.active_infections) > 500:
+                    del self.active_infections[:-500]
 
         return {
             "total_spatial_hops": self.total_transmissions,

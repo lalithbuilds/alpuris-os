@@ -7,7 +7,7 @@
 [![LinkedIn: Lalith Alpuri](https://img.shields.io/badge/LinkedIn-Lalith%20Alpuri-0A66C2.svg?logo=linkedin&logoColor=white)](https://www.linkedin.com/in/lalith-alpuri/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](https://opensource.org/licenses/MIT)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](https://www.python.org/)
-[![Tests: 46 Passed](https://img.shields.io/badge/Tests-46%20Passed%20(100%25)-brightgreen.svg)](tests/test_production_suite.py)
+[![Tests: 63 Passed](https://img.shields.io/badge/Tests-63%20Passed-brightgreen.svg)](tests/test_production_suite.py)
 [![WebGL: 60 FPS](https://img.shields.io/badge/WebGL-60%20FPS%20Locked-cyan.svg)](static/voxel_3d_engine.js)
 [![Procedural Audio: Zero--Asset](https://img.shields.io/badge/Web%20Audio-Procedural%20Synthesis-purple.svg)](static/voxel_3d_engine.js)
 [![Port: 9090](https://img.shields.io/badge/Port-9090%20Live-purple.svg)](http://localhost:9090)
@@ -125,7 +125,7 @@ A visitor should be able to see the project before reading the full architecture
    python3 -m pytest -q
    ```
 
-Expected local baseline: **46 tests passing**.
+Expected local baseline: **63 regression tests passing**. The browser-level XSS smoke test is skipped unless Playwright Chromium is installed; CI runs it in a dedicated browser job.
 
 ### What to Show in Public Demos
 
@@ -159,26 +159,26 @@ pip install -e ".[dev]"
 
 ### Launch the Metropolis Engine
 ```bash
-python3 server.py
+alpuris --help
+alpuris
 ```
-Open your browser at `http://localhost:9090` to enter the living 3D metropolis.
+Open your browser at `http://localhost:9090` to enter the living 3D metropolis. The server binds to loopback by default. The Docker image binds inside its container for port forwarding; only publish that port on a trusted interface.
+
+### Network and API security
+
+The dashboard's command APIs mutate simulator state. Keep the default loopback binding for local use. For an intentionally networked deployment, configure a strong `ALPURIS_API_TOKEN` (for example, generate one with `python -c 'import secrets; print(secrets.token_urlsafe(32))'`); the dashboard prompts for it and non-browser clients must send `Authorization: Bearer <token>`. Also put the service behind an authenticated reverse proxy and firewall it to trusted clients. Set `ALPURIS_ALLOWED_HOSTS` to proxy hostname(s), comma-separated, when using a non-loopback browser origin. Cross-site POSTs and unapproved hostnames are rejected, but the token is not a replacement for network controls. The API is designed for a trusted operator, not as a public multi-user service.
+
+Source checkouts keep runtime data in the repository root for compatibility. Wheel installs use `${XDG_STATE_HOME:-~/.local/state}/alpuris-os`; set `ALPURIS_DATA_DIR` to choose another writable location, or set `ALPURIS_DB_PATH` and `ALPURIS_WORKSPACE_DIR` separately. Append-only histories are pruned to configured internal retention limits so they do not grow without bound.
 
 ---
 
-## 🧪 Production Test Suite (46 Passed)
+## 🧪 Production Test Suite
 
 ```bash
-pytest tests/test_production_suite.py
+python -m pytest -q tests/test_production_suite.py
 ```
-```
-============================== test session starts ==============================
-platform darwin -- Python 3.14.6, pytest-9.1.1
-collected 46 items
 
-tests/test_production_suite.py .............................................. [100%]
-
-============================== 46 passed ==============================
-```
+The regression suite currently contains 63 tests. The browser-level stored-XSS test lives in `tests/test_browser_smoke.py` and runs in its own CI job with Chromium.
 
 ---
 

@@ -20,12 +20,22 @@ import signal
 import atexit
 import socket
 import gzip
+import hmac
+import math
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote
 from typing import Any, Dict, List, Set, Optional
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-MAX_JSON_BODY = 1_048_576
+MAX_JSON_BODY = 65_536
+MAX_SSE_CLIENTS = 64
+MAX_HTTP_CLIENTS = 128
+REQUEST_TIMEOUT_SEC = 10
+DEFAULT_HOST = "127.0.0.1"
+POST_RATE_CAPACITY = 30
+POST_RATE_WINDOW_SEC = 60.0
+_POST_RATE_LOCK = threading.Lock()
+_POST_RATE_STATE: Dict[str, tuple[float, float]] = {}
 _STATIC_CONTENT_TYPES = {
     ".js": "application/javascript",
     ".css": "text/css",
@@ -56,6 +66,34 @@ def _bounded_int(raw: Any, default: int, low: int, high: int) -> int:
     if value > high:
         return high
     return value
+
+
+def _bounded_text(value: Any, limit: int, default: str = "") -> str:
+    if not isinstance(value, str):
+        return default
+    return value.strip()[:limit]
+
+
+def _consume_post_rate_token(client_ip: str) -> tuple[bool, int]:
+    """Per-client token bucket for command endpoints; state is bounded and expires."""
+    now = time.monotonic()
+    refill_per_second = POST_RATE_CAPACITY / POST_RATE_WINDOW_SEC
+    with _POST_RATE_LOCK:
+        expired = [ip for ip, (_, updated) in _POST_RATE_STATE.items() if now - updated > POST_RATE_WINDOW_SEC * 2]
+        for ip in expired:
+            _POST_RATE_STATE.pop(ip, None)
+        if len(_POST_RATE_STATE) >= 2048 and client_ip not in _POST_RATE_STATE:
+            oldest = sorted(_POST_RATE_STATE, key=lambda ip: _POST_RATE_STATE[ip][1])[:1024]
+            for ip in oldest:
+                _POST_RATE_STATE.pop(ip, None)
+        tokens, updated = _POST_RATE_STATE.get(client_ip, (float(POST_RATE_CAPACITY), now))
+        tokens = min(float(POST_RATE_CAPACITY), tokens + (now - updated) * refill_per_second)
+        if tokens < 1.0:
+            retry_after = max(1, int((1.0 - tokens) / refill_per_second + 0.999))
+            _POST_RATE_STATE[client_ip] = (tokens, now)
+            return False, retry_after
+        _POST_RATE_STATE[client_ip] = (tokens - 1.0, now)
+        return True, 0
 
 
 def _resolve_static_file(url_path: str) -> Optional[str]:
@@ -92,6 +130,11 @@ except ModuleNotFoundError:
         METRO_LINES, BENGALURU_ZONES, INITIAL_STOCKS, WEATHER_STATES, CITY_BILLS
     )
 
+# Load .env in cognitive_core first, then freeze the token for this server instance.
+API_TOKEN = os.environ.get("ALPURIS_API_TOKEN", "").strip()
+if API_TOKEN and len(API_TOKEN) < 32:
+    raise RuntimeError("ALPURIS_API_TOKEN must be at least 32 characters; generate a random secret.")
+
 WORLD = LivingWorld()
 WORLD_LOCK = threading.Lock()
 
@@ -121,7 +164,7 @@ AUTO_RUNNING = True
 TICK_INTERVAL_SEC = 3.5
 
 # PID and Advisory Process Lock Management
-PID_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.pid")
+PID_FILE = os.path.join(os.path.dirname(WORKSPACE_DIR), "server.pid")
 SHUTDOWN_EVENT = threading.Event()
 CURRENT_SERVER = None
 
@@ -240,8 +283,8 @@ def background_autonomous_runner():
     while not SHUTDOWN_EVENT.is_set():
         if AUTO_RUNNING:
             try:
-                new_data = WORLD.step()
                 with WORLD_LOCK:
+                    new_data = WORLD.step()
                     LAST_TELEMETRY = new_data
                 update_telemetry_cache(new_data)
                 print(f"✓ [Bengaluru OS] Tick #{LAST_TELEMETRY['tick']} | {LAST_TELEMETRY['world_time']} ({LAST_TELEMETRY['circadian_phase']}) | Dialogues: {len(LAST_TELEMETRY['active_conversations'])} | GDP: {LAST_TELEMETRY['economy']['total_gdp_inr']} | BLR-TECH: {LAST_TELEMETRY['blr_tech_index']}")
@@ -1441,10 +1484,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <!-- Card 1: Sandboxed Code Execution Runtimes -->
         <div class="section-box" style="background: linear-gradient(135deg, #090e17 0%, #0d1522 100%); border-color: rgba(56, 189, 248, 0.4);">
             <div class="section-header">
-                <span style="color: var(--cyan);">⚡ SANDBOXED PYTHON EXECUTION RUNTIMES</span>
-                <span style="font-size: 10px; color: var(--green);" id="sandbox-count-badge">Live Git Commits</span>
+                <span style="color: var(--cyan);">⚡ RESTRICTED PYTHON TASK RUNNER</span>
+                <span style="font-size: 10px; color: var(--green);" id="sandbox-count-badge">Task Execution History</span>
             </div>
-            <div style="font-size: 11px; color: #94a3b8; margin-bottom: 8px;">Real sandboxed python executions executed by tech citizens claiming P2P market bounties:</div>
+            <div style="font-size: 11px; color: #94a3b8; margin-bottom: 8px;">Resource-limited Python task runs for trusted simulation code (not hardened for hostile submissions):</div>
             <div id="sandbox-feed" style="display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto;"></div>
         </div>
 
@@ -1628,6 +1671,29 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <script>
+        const API_AUTH_REQUIRED = __ALPURIS_API_AUTH_REQUIRED__;
+        let apiToken = '';
+        try {
+            apiToken = sessionStorage.getItem('alpurisApiToken') || '';
+        } catch (_) {}
+        if (API_AUTH_REQUIRED && !apiToken) {
+            apiToken = window.prompt('Enter the ALPURIS_API_TOKEN configured by the server:') || '';
+            if (apiToken) {
+                try { sessionStorage.setItem('alpurisApiToken', apiToken); } catch (_) {}
+            }
+        }
+        const nativeFetch = window.fetch.bind(window);
+        window.fetch = (resource, options = {}) => {
+            const requestUrl = typeof resource === 'string' ? resource : resource.url;
+            const requestMethod = (options.method || (resource.method || 'GET')).toUpperCase();
+            if (apiToken && requestUrl.startsWith('/api/') && requestMethod !== 'GET') {
+                const headers = new Headers(options.headers || (resource.headers || undefined));
+                headers.set('Authorization', `Bearer ${apiToken}`);
+                options = { ...options, headers };
+            }
+            return nativeFetch(resource, options);
+        };
+
         const canvas = document.getElementById('bengaluru-canvas');
         const ctx = canvas.getContext('2d');
         let worldData = null;
@@ -1636,6 +1702,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         let citizenDots = [];
         let activeViewMode = '3d';
         let metropolis3D = null;
+
+        function escapeHTML(value) {
+            return String(value ?? '').replace(/[&<>\"']/g, ch => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', "'": '&#39;'
+            })[ch]);
+        }
 
         window.addEventListener('DOMContentLoaded', () => {
             try {
@@ -1853,9 +1925,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             if (dFeed) {
                 dFeed.innerHTML = convList.slice(0, 8).map(c => `
                     <div class="dialogue-item">
-                        <div class="dialogue-meta">📍 ${c.zone.replace(/_/g,' ')} ${c.venue ? '• ' + c.venue : ''} • ${c.world_time || ''} (Affinity: ${c.affinity || '0.85'})</div>
-                        <div class="dialogue-turn"><span class="speaker-name">${c.speaker_1}:</span> "${c.turn_1}"</div>
-                        <div class="dialogue-turn"><span class="speaker-name">${c.speaker_2}:</span> "${c.turn_2}"</div>
+                        <div class="dialogue-meta">📍 ${escapeHTML(String(c.zone || '').replace(/_/g,' '))} ${c.venue ? '• ' + escapeHTML(c.venue) : ''} • ${escapeHTML(c.world_time || '')} (Affinity: ${escapeHTML(c.affinity || '0.85')})</div>
+                        <div class="dialogue-turn"><span class="speaker-name">${escapeHTML(c.speaker_1)}:</span> "${escapeHTML(c.turn_1)}"</div>
+                        <div class="dialogue-turn"><span class="speaker-name">${escapeHTML(c.speaker_2)}:</span> "${escapeHTML(c.turn_2)}"</div>
                     </div>
                 `).join('');
             }
@@ -1866,15 +1938,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 gFeed.innerHTML = listToRender.map(c => `
                     <div style="background:#0b131e;border-left:3px solid var(--purple);padding:8px 10px;border-radius:0 6px 6px 0;margin-bottom:8px;">
                         <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--text-muted);margin-bottom:3px;">
-                            <span>🏢 ${c.venue || c.zone.replace(/_/g,' ')}</span>
-                            <span style="color:var(--cyan);font-weight:bold;">${c.world_time || ''}</span>
+                            <span>🏢 ${escapeHTML(c.venue || String(c.zone || '').replace(/_/g,' '))}</span>
+                            <span style="color:var(--cyan);font-weight:bold;">${escapeHTML(c.world_time || '')}</span>
                         </div>
-                        <div style="font-weight:bold;color:var(--yellow);font-size:11px;margin-bottom:4px;">🎯 ${c.topic || 'Engineering Architecture Sync'}</div>
+                        <div style="font-weight:bold;color:var(--yellow);font-size:11px;margin-bottom:4px;">🎯 ${escapeHTML(c.topic || 'Engineering Architecture Sync')}</div>
                         <div style="font-size:11px;color:#cbd5e1;line-height:1.4;">
-                            <div><span style="color:var(--cyan);font-weight:600;">${c.speaker_1}:</span> "${c.turn_1}"</div>
-                            <div style="margin-top:2px;"><span style="color:var(--green);font-weight:600;">${c.speaker_2}:</span> "${c.turn_2}"</div>
-                            ${c.turn_3 ? `<div style="margin-top:2px;"><span style="color:var(--purple);font-weight:600;">${c.speaker_3}:</span> "${c.turn_3}"</div>` : ''}
-                            ${c.turn_4 ? `<div style="margin-top:2px;"><span style="color:var(--orange);font-weight:600;">${c.speaker_4}:</span> "${c.turn_4}"</div>` : ''}
+                            <div><span style="color:var(--cyan);font-weight:600;">${escapeHTML(c.speaker_1)}:</span> "${escapeHTML(c.turn_1)}"</div>
+                            <div style="margin-top:2px;"><span style="color:var(--green);font-weight:600;">${escapeHTML(c.speaker_2)}:</span> "${escapeHTML(c.turn_2)}"</div>
+                            ${c.turn_3 ? `<div style="margin-top:2px;"><span style="color:var(--purple);font-weight:600;">${escapeHTML(c.speaker_3)}:</span> "${escapeHTML(c.turn_3)}"</div>` : ''}
+                            ${c.turn_4 ? `<div style="margin-top:2px;"><span style="color:var(--orange);font-weight:600;">${escapeHTML(c.speaker_4)}:</span> "${escapeHTML(c.turn_4)}"</div>` : ''}
                         </div>
                     </div>
                 `).join('');
@@ -1890,9 +1962,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             const eFeed = document.getElementById('event-feed');
             eFeed.innerHTML = evtList.slice(0, 12).map(e => `
                 <div style="padding:4px 0;border-bottom:1px solid #16202c;">
-                    <span style="color:#8b949e;">[${e.time}]</span>
-                    <span style="color:var(--cyan);">${e.name}</span>
-                    (${e.zone.replace(/_/g,' ')}): ${e.action}
+                    <span style="color:#8b949e;">[${escapeHTML(e.time)}]</span>
+                    <span style="color:var(--cyan);">${escapeHTML(e.name)}</span>
+                    (${escapeHTML(String(e.zone || '').replace(/_/g,' '))}): ${escapeHTML(e.action)}
                 </div>
             `).join('');
         }
@@ -1951,9 +2023,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 document.getElementById('stock-items').innerHTML = data.stocks.map(s => {
                     const isUp = s.change.startsWith('+');
                     return `<div class="stock-item">
-                        <span class="stock-sym">${s.symbol}</span>
-                        <span class="stock-val">₹${s.price}</span>
-                        <span class="${isUp ? 'stock-up' : 'stock-down'}">${s.change}</span>
+                        <span class="stock-sym">${escapeHTML(s.symbol)}</span>
+                        <span class="stock-val">₹${escapeHTML(s.price)}</span>
+                        <span class="${isUp ? 'stock-up' : 'stock-down'}">${escapeHTML(s.change)}</span>
                     </div>`;
                 }).join('');
             }
@@ -1989,7 +2061,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     const pList = document.getElementById('phone-orders-list');
                     if (pList) {
                         pList.innerHTML = data.phones_state.active_orders.slice(-4).reverse().map(o => `
-                            <div>🛵 <em>${o.vendor}</em> • ${o.citizen} • ₹${o.price_inr} (${o.payment_method})</div>
+                            <div>🛵 <em>${escapeHTML(o.vendor)}</em> • ${escapeHTML(o.citizen)} • ₹${escapeHTML(o.price_inr)} (${escapeHTML(o.payment_method)})</div>
                         `).join('');
                     }
                 }
@@ -2000,7 +2072,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 const fFeed = document.getElementById('fauna-interactions-feed');
                 if (fFeed) {
                     fFeed.innerHTML = data.fauna_state.recent_petting_moments.slice(-4).reverse().map(m => `
-                        <div>🐕 <em>${m.dog_name || 'Sheru'}</em>: ${m.message}</div>
+                        <div>🐕 <em>${escapeHTML(m.dog_name || 'Sheru')}</em>: ${escapeHTML(m.message)}</div>
                     `).join('');
                 }
             }
@@ -2009,10 +2081,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 document.getElementById('bills-feed').innerHTML = data.city_bills.map(b => `
                     <div class="bill-card">
                         <div class="bill-title">
-                            <span>${b.title}</span>
+                            <span>${escapeHTML(b.title)}</span>
                             <span class="bill-status ${b.status === 'PASSED' ? 'status-passed' : 'status-voting'}">${b.status}</span>
                         </div>
-                        <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">${b.desc}</div>
+                        <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">${escapeHTML(b.desc)}</div>
                         <div style="font-size:11px;margin-top:4px;color:var(--cyan);">Votes: 👍 ${b.yes_votes} | 👎 ${b.no_votes}</div>
                     </div>
                 `).join('');
@@ -2027,7 +2099,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 if (data.voxel_world.recent_construction_logs) {
                     document.getElementById('voxel-feed').innerHTML = data.voxel_world.recent_construction_logs.slice(0, 6).map(l => `
                         <div style="padding:3px 0;border-bottom:1px solid #16202c;">
-                            <span style="color:#10b981;">[Tick #${l.tick}]</span> <strong>${l.builder}</strong> in <em>${l.zone.replace(/_/g,' ')}</em>: ${l.details} ${l.coords}
+                            <span style="color:#10b981;">[Tick #${escapeHTML(l.tick)}]</span> <strong>${escapeHTML(l.builder)}</strong> in <em>${escapeHTML(String(l.zone || '').replace(/_/g,' '))}</em>: ${escapeHTML(l.details)} ${escapeHTML(l.coords)}
                         </div>
                     `).join('');
                 }
@@ -2036,12 +2108,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 document.getElementById('m-bounties').innerText = data.p2p_bounties.length + ' Open';
                 let p2pHTML = '<div style="font-weight:bold;color:var(--orange);margin-bottom:3px;">🎯 Open Bounties:</div>';
                 p2pHTML += data.p2p_bounties.slice(0, 3).map(b => `
-                    <div style="padding:2px 0;color:#e6edf3;">• <strong>${b.title}</strong> — <span style="color:var(--green);">₹${b.reward_inr}</span> [${b.zone.replace(/_/g,' ')}] (by ${b.creator})</div>
+                    <div style="padding:2px 0;color:#e6edf3;">• <strong>${escapeHTML(b.title)}</strong> — <span style="color:var(--green);">₹${escapeHTML(b.reward_inr)}</span> [${escapeHTML(String(b.zone || '').replace(/_/g,' '))}] (by ${escapeHTML(b.creator)})</div>
                 `).join('');
                 if (data.social_bonds && data.social_bonds.length > 0) {
                     p2pHTML += '<div style="font-weight:bold;color:var(--purple);margin:6px 0 2px;">🤝 Persistent Social Bonds:</div>';
                     p2pHTML += data.social_bonds.slice(0, 3).map(s => `
-                        <div style="padding:2px 0;color:#8b949e;">• ${s.citizen_a} ↔ ${s.citizen_b}: <span style="color:var(--cyan);">${s.status.toUpperCase()}</span> (Trust: ${s.trust}, Interactions: ${s.interactions})</div>
+                        <div style="padding:2px 0;color:#8b949e;">• ${escapeHTML(s.citizen_a)} ↔ ${escapeHTML(s.citizen_b)}: <span style="color:var(--cyan);">${escapeHTML(String(s.status || '').toUpperCase())}</span> (Trust: ${escapeHTML(s.trust)}, Interactions: ${escapeHTML(s.interactions)})</div>
                     `).join('');
                 }
                 const p2pEl = document.getElementById('p2p-feed');
@@ -2108,9 +2180,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <div style="padding: 4px 0; border-bottom: 1px solid #16202c; display: flex; justify-content: space-between; align-items: center;">
                             <div>
                                 <span style="color: var(--yellow); font-weight: bold;">#${i+1}</span>
-                                <strong style="color: #fff;">${r.name}</strong>
-                                <span style="color: var(--text-muted); font-size: 10px;">(${r.role.slice(0, 22)})</span>
-                                ${r.company ? `<div style="font-size: 10px; color: #f59e0b;">👑 Founder: ${r.company}</div>` : ''}
+                                <strong style="color: #fff;">${escapeHTML(r.name)}</strong>
+                                <span style="color: var(--text-muted); font-size: 10px;">(${escapeHTML(r.role.slice(0, 22))})</span>
+                                ${r.company ? `<div style="font-size: 10px; color: #f59e0b;">👑 Founder: ${escapeHTML(r.company)}</div>` : ''}
                             </div>
                             <div style="text-align: right;">
                                 <div style="color: var(--green); font-weight: bold;">₹${r.net_worth_inr.toLocaleString()}</div>
@@ -2128,10 +2200,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     sFeed.innerHTML = data.active_startups.slice(0, 4).map(s => `
                         <div style="padding: 4px 0; border-bottom: 1px solid #16202c;">
                             <div style="display: flex; justify-content: space-between;">
-                                <strong style="color: #38bdf8;">🚀 ${s.name}</strong>
+                                <strong style="color: #38bdf8;">🚀 ${escapeHTML(s.name)}</strong>
                                 <span style="color: var(--green); font-weight: bold;">₹${(s.valuation_inr / 100000).toFixed(1)}L Val</span>
                             </div>
-                            <div style="font-size: 10px; color: #8b949e;">Founder: ${s.founder_name} • Sector: ${s.sector}</div>
+                            <div style="font-size: 10px; color: #8b949e;">Founder: ${escapeHTML(s.founder_name)} • Sector: ${escapeHTML(s.sector)}</div>
                         </div>
                     `).join('');
                 }
@@ -2144,11 +2216,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     famFeed.innerHTML = data.active_families.slice(0, 4).map(f => `
                         <div style="padding: 4px 0; border-bottom: 1px solid #16202c;">
                             <div style="display: flex; justify-content: space-between;">
-                                <strong style="color: #f43f5e;">💍 ${f.couple}</strong>
-                                <span style="color: #a78bfa; font-weight: bold;">${f.happiness} Joy</span>
+                                <strong style="color: #f43f5e;">💍 ${escapeHTML(f.couple)}</strong>
+                                <span style="color: #a78bfa; font-weight: bold;">${escapeHTML(f.happiness)} Joy</span>
                             </div>
                             <div style="font-size: 10px; color: #8b949e;">
-                                ${f.kids_count > 0 ? `🍼 ${f.kids_count} Children: ${f.kids.join(', ')}` : 'Newlyweds • Planning family'}
+                                ${f.kids_count > 0 ? `🍼 ${escapeHTML(f.kids_count)} Children: ${f.kids.map(escapeHTML).join(', ')}` : 'Newlyweds • Planning family'}
                             </div>
                         </div>
                     `).join('');
@@ -2162,11 +2234,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     mFeed.innerHTML = data.life_milestones.slice(0, 5).map(m => `
                         <div style="padding: 4px 0; border-bottom: 1px solid #16202c;">
                             <div>
-                                <span>${m.icon || '✨'}</span>
-                                <strong style="color: #facc15;">[Tick #${m.tick}]</strong>
-                                <span style="color: #e6edf3; font-weight: bold;">${m.title}</span>
+                                <span>${escapeHTML(m.icon || '✨')}</span>
+                                <strong style="color: #facc15;">[Tick #${escapeHTML(m.tick)}]</strong>
+                                <span style="color: #e6edf3; font-weight: bold;">${escapeHTML(m.title)}</span>
                             </div>
-                            <div style="font-size: 10px; color: #8b949e; margin-left: 18px;">${m.desc}</div>
+                            <div style="font-size: 10px; color: #8b949e; margin-left: 18px;">${escapeHTML(m.desc)}</div>
                         </div>
                     `).join('');
                 }
@@ -2226,11 +2298,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             feed.innerHTML = runs.slice().reverse().map(r => `
                 <div style="background: #06090e; border: 1px solid ${r.status === 'PASSED' ? '#10b981' : '#ef4444'}; border-radius: 6px; padding: 6px 8px; font-size: 10.5px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
-                        <strong style="color: #38bdf8;">${r.title}</strong>
-                        <span style="font-size: 9px; padding: 1px 5px; border-radius: 4px; background: ${r.status === 'PASSED' ? 'rgba(16,185,129,0.2)' : 'rgba(239,68,68,0.2)'}; color: ${r.status === 'PASSED' ? '#34d399' : '#f87171'}; font-weight: bold;">${r.status} (${r.elapsed_ms}ms)</span>
+                        <strong style="color: #38bdf8;">${escapeHTML(r.title)}</strong>
+                        <span style="font-size: 9px; padding: 1px 5px; border-radius: 4px; background: ${r.status === 'PASSED' ? 'rgba(16,185,129,0.2)' : 'rgba(239,68,68,0.2)'}; color: ${r.status === 'PASSED' ? '#34d399' : '#f87171'}; font-weight: bold;">${escapeHTML(r.status)} (${escapeHTML(r.elapsed_ms)}ms)</span>
                     </div>
-                    <div style="color: #94a3b8; font-size: 10px;">Dev: <span style="color: #fff;">${r.citizen_name}</span> | <span style="color: #a78bfa;">${r.git_commit}</span> | 🕒 ${r.timestamp}</div>
-                    ${r.stdout ? `<div style="background: #030712; padding: 3px 6px; border-radius: 4px; margin-top: 3px; font-family: monospace; color: #a5f3fc; font-size: 9.5px;">${r.stdout}</div>` : ''}
+                    <div style="color: #94a3b8; font-size: 10px;">Dev: <span style="color: #fff;">${escapeHTML(r.citizen_name)}</span> | <span style="color: #a78bfa;">${escapeHTML(r.git_commit)}</span> | 🕒 ${escapeHTML(r.timestamp)}</div>
+                    ${r.stdout ? `<div style="background: #030712; padding: 3px 6px; border-radius: 4px; margin-top: 3px; font-family: monospace; color: #a5f3fc; font-size: 9.5px;">${escapeHTML(r.stdout)}</div>` : ''}
                 </div>
             `).join('');
         }
@@ -2248,14 +2320,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             liqs.forEach(l => {
                 html += `
                     <div style="background: rgba(239, 68, 68, 0.1); border: 1px solid #ef4444; border-radius: 6px; padding: 6px 8px; font-size: 10px; color: #fca5a5; margin-bottom: 4px;">
-                        <strong>🚨 LIQUIDATION:</strong> ${l.company} (${l.sector}) ran out of capital. Founder: ${l.founder} laid off. Desks auctioned in Manyata.
+                        <strong>🚨 LIQUIDATION:</strong> ${escapeHTML(l.company)} (${escapeHTML(l.sector)}) ran out of capital. Founder: ${escapeHTML(l.founder)} laid off. Desks auctioned in Manyata.
                     </div>
                 `;
             });
             inh.forEach(i => {
                 html += `
                     <div style="background: rgba(251, 191, 36, 0.1); border: 1px solid #fbbf24; border-radius: 6px; padding: 6px 8px; font-size: 10px; color: #fde68a; margin-bottom: 4px;">
-                        <strong>📜 ESTATE DEED:</strong> ${i.grantor} transferred ${i.amount_inr} generational assets to apprentice heir ${i.heir}.
+                        <strong>📜 ESTATE DEED:</strong> ${escapeHTML(i.grantor)} transferred ${escapeHTML(i.amount_inr)} generational assets to apprentice heir ${escapeHTML(i.heir)}.
                     </div>
                 `;
             });
@@ -2275,10 +2347,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             feed.innerHTML = txs.slice().reverse().map(t => `
                 <div style="background: #06090e; border-left: 3px solid #2dd4bf; border-radius: 0 6px 6px 0; padding: 5px 8px; font-size: 10px;">
                     <div style="display: flex; justify-content: space-between;">
-                        <span style="color: #2dd4bf; font-weight: bold;">📍 ${t.zone}</span>
-                        <span style="color: #94a3b8; font-size: 9px;">${t.sentiment}</span>
+                        <span style="color: #2dd4bf; font-weight: bold;">📍 ${escapeHTML(t.zone)}</span>
+                        <span style="color: #94a3b8; font-size: 9px;">${escapeHTML(t.sentiment)}</span>
                     </div>
-                    <div style="color: #e2e8f0; margin-top: 2px;"><strong style="color: #38bdf8;">${t.speaker}</strong> spoke to <strong style="color: #facc15;">${t.listener}</strong>: '${t.topic}'</div>
+                    <div style="color: #e2e8f0; margin-top: 2px;"><strong style="color: #38bdf8;">${escapeHTML(t.speaker)}</strong> spoke to <strong style="color: #facc15;">${escapeHTML(t.listener)}</strong>: '${escapeHTML(t.topic)}'</div>
                 </div>
             `).join('');
         }
@@ -2352,8 +2424,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 const wFeed = document.getElementById('workspace-feed');
                 wFeed.innerHTML = Object.entries(files).map(([fname, content]) => `
                     <div class="workspace-card">
-                        <div style="color: var(--orange); font-weight: bold; margin-bottom: 4px;">📄 ${fname}</div>
-                        <div style="color: #c9d1d9; white-space: pre-wrap; max-height: 80px; overflow-y: auto;">${content}</div>
+                        <div style="color: var(--orange); font-weight: bold; margin-bottom: 4px;">📄 ${escapeHTML(fname)}</div>
+                        <div style="color: #c9d1d9; white-space: pre-wrap; max-height: 80px; overflow-y: auto;">${escapeHTML(content)}</div>
                     </div>
                 `).join('');
             } catch (e) {}
@@ -2598,12 +2670,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     <div style="background: #090e15; border: 1px solid ${c.variant.includes('A') ? 'rgba(56,189,248,0.4)' : 'rgba(168,85,247,0.4)'}; border-radius: 6px; padding: 8px;">
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                             <div style="font-weight: bold; color: #fff; font-size: 11px;">
-                                ${c.name}
-                                <span style="font-size: 9px; padding: 1px 5px; border-radius: 8px; background: ${c.variant.includes('A') ? '#0284c7' : '#7c3aed'}; color: #fff; margin-left: 4px;">${c.variant}</span>
+                                ${escapeHTML(c.name)}
+                                <span style="font-size: 9px; padding: 1px 5px; border-radius: 8px; background: ${c.variant.includes('A') ? '#0284c7' : '#7c3aed'}; color: #fff; margin-left: 4px;">${escapeHTML(c.variant)}</span>
                             </div>
                             <span style="font-size: 10px; font-weight: bold; color: #10b981;">₹${c.price_inr.toLocaleString()}</span>
                         </div>
-                        <div style="font-size: 10px; color: #94a3b8; font-style: italic; margin-bottom: 6px;">"${c.tagline}"</div>
+                        <div style="font-size: 10px; color: #94a3b8; font-style: italic; margin-bottom: 6px;">"${escapeHTML(c.tagline)}"</div>
                         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; text-align: center; background: #06090e; padding: 4px; border-radius: 4px; font-size: 9px;">
                             <div>
                                 <div style="color: #64748b;">IMPR</div>
@@ -2625,7 +2697,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <div style="display: flex; justify-content: space-between; margin-top: 4px; font-size: 9px;">
                             <span style="color: ${c.k_factor >= 1.0 ? '#10b981' : '#f59e0b'}; font-weight: bold;">Viral K: ${c.k_factor}x</span>
                             <span style="color: ${c.nps_score >= 0 ? '#38bdf8' : '#ef4444'};"><strong style="color: #64748b;">NPS:</strong> ${c.nps_score}</span>
-                            <span style="color: #a855f7; font-weight: bold;">${c.verdict}</span>
+                            <span style="color: #a855f7; font-weight: bold;">${escapeHTML(c.verdict)}</span>
                         </div>
                     </div>
                 `).join('');
@@ -2651,7 +2723,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                                 <strong style="color: #fff;">${m.citizen_name}</strong>
                                 <span style="color: ${isBuy ? '#10b981' : '#f87171'}; font-weight: bold;">${m.decision}</span>
                             </div>
-                            <div style="color: #94a3b8; font-size: 10px; margin-top: 1px;">${m.thought_monologue}</div>
+                            <div style="color: #94a3b8; font-size: 10px; margin-top: 1px;">${escapeHTML(m.thought_monologue)}</div>
                         </div>
                     `;
                 }).join('');
@@ -2680,7 +2752,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 resBox.innerHTML = `
                     <div style="background: ${isFail ? 'rgba(239, 68, 68, 0.12)' : 'rgba(16, 185, 129, 0.12)'}; border: 1px solid ${isFail ? '#ef4444' : '#10b981'}; padding: 8px; border-radius: 6px; margin-bottom: 8px;">
                         <div style="font-weight: 800; font-size: 11px; color: ${isFail ? '#f87171' : '#34d399'};">
-                            ${s.consensus_verdict}
+                            ${escapeHTML(s.consensus_verdict)}
                         </div>
                         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; text-align: center; margin-top: 6px; font-size: 9px;">
                             <div style="background: #0b1320; padding: 4px; border-radius: 4px; color: #10b981;"><strong>Favor:</strong> ${s.enthusiastic_percent}%</div>
@@ -2693,7 +2765,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <div style="margin-top: 8px; border-top: 1px solid rgba(239, 68, 68, 0.3); padding-top: 6px;">
                             <div style="font-size: 10px; font-weight: bold; color: #fca5a5; margin-bottom: 4px;">⚠️ 5 FATAL MISTAKES MADE BY THE BRAND/FOUNDER:</div>
                             <div style="display: flex; flex-direction: column; gap: 3px; font-size: 9.5px; color: #fed7aa;">
-                                ${mistakes.map(m => `<div>• ${m}</div>`).join('')}
+                                ${mistakes.map(m => `<div>• ${escapeHTML(m)}</div>`).join('')}
                             </div>
                         </div>
                         ` : ''}
@@ -2708,7 +2780,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
                         ${s.honest_prescription ? `
                         <div style="margin-top: 6px; font-size: 9.5px; color: #e2e8f0; font-style: italic; background: rgba(0,0,0,0.3); padding: 4px 6px; border-radius: 4px;">
-                            <strong style="color: #fbbf24;">⚡ Unvarnished Prescription:</strong> ${s.honest_prescription}
+                            <strong style="color: #fbbf24;">⚡ Unvarnished Prescription:</strong> ${escapeHTML(s.honest_prescription)}
                         </div>
                         ` : ''}
                     </div>
@@ -2718,10 +2790,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         ${data.quotes.slice(0, 6).map(qt => `
                             <div style="background: #0d1520; border-left: 3px solid ${qt.bucket === 'ENTHUSIASTIC_BUYER' ? '#10b981' : qt.bucket === 'PRICE_RESISTANT' ? '#f87171' : '#facc15'}; padding: 4px 8px; border-radius: 4px;">
                                 <div style="display: flex; justify-content: space-between; font-size: 9.5px;">
-                                    <strong style="color: #e2e8f0;">${qt.citizen_name} (${qt.role} • ${qt.department})</strong>
-                                    <span style="font-size: 8.5px; color: #94a3b8;">${qt.bucket.replace('_', ' ')}</span>
+                                    <strong style="color: #e2e8f0;">${escapeHTML(qt.citizen_name)} (${escapeHTML(qt.role)} • ${escapeHTML(qt.department)})</strong>
+                                    <span style="font-size: 8.5px; color: #94a3b8;">${escapeHTML(qt.bucket.replace('_', ' '))}</span>
                                 </div>
-                                <div style="color: #cbd5e1; font-style: italic; font-size: 9px; margin-top: 2px;">"${qt.quote}"</div>
+                                <div style="color: #cbd5e1; font-style: italic; font-size: 9px; margin-top: 2px;">"${escapeHTML(qt.quote)}"</div>
                             </div>
                         `).join('')}
                     </div>
@@ -2735,15 +2807,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     if (container) container.innerHTML = c.svg_markup || '';
                     if (critiqueBox) {
                         critiqueBox.innerHTML = `
-                            <div style="background: #090e15; padding: 4px; border-radius: 4px; color: #38bdf8;"><strong>Rating:</strong> ${cr.overall_design_rating || '8.2/10'}</div>
-                            <div style="background: #090e15; padding: 4px; border-radius: 4px; color: #a78bfa;"><strong>Appeal:</strong> ${cr.visual_appeal || '8.5/10'}</div>
-                            <div style="background: #090e15; padding: 4px; border-radius: 4px; color: #34d399;"><strong>Legibility:</strong> ${cr.typography_legibility || '9.0/10'}</div>
-                            <div style="background: #090e15; padding: 4px; border-radius: 4px; color: #fbbf24;"><strong>Trust:</strong> ${cr.brand_trust_index || '8.0/10'}</div>
+                            <div style="background: #090e15; padding: 4px; border-radius: 4px; color: #38bdf8;"><strong>Rating:</strong> ${escapeHTML(cr.overall_design_rating || '8.2/10')}</div>
+                            <div style="background: #090e15; padding: 4px; border-radius: 4px; color: #a78bfa;"><strong>Appeal:</strong> ${escapeHTML(cr.visual_appeal || '8.5/10')}</div>
+                            <div style="background: #090e15; padding: 4px; border-radius: 4px; color: #34d399;"><strong>Legibility:</strong> ${escapeHTML(cr.typography_legibility || '9.0/10')}</div>
+                            <div style="background: #090e15; padding: 4px; border-radius: 4px; color: #fbbf24;"><strong>Trust:</strong> ${escapeHTML(cr.brand_trust_index || '8.0/10')}</div>
                         `;
                     }
                 }
             } catch (e) {
-                resBox.innerHTML = '<div style="color: #ef4444; padding: 6px;">Focus group error: ' + e + '</div>';
+                resBox.textContent = 'Focus group error: ' + String(e);
             }
         }
 
@@ -2867,7 +2939,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             if (trendsBar && social.trending_hashtags) {
                 trendsBar.innerHTML = social.trending_hashtags.map(th => `
                     <span style="background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); color: #7dd3fc; padding: 2px 6px; border-radius: 4px; font-weight: bold;">
-                        ${th.tag} (${th.tweets_count})
+                        ${escapeHTML(th.tag)} (${th.tweets_count})
                     </span>
                 `).join('');
             }
@@ -2878,13 +2950,13 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     <div style="background: #090e15; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 11px;">
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
                             <div style="display: flex; align-items: center; gap: 6px;">
-                                <strong style="color: #fff;">${tw.name}</strong>
-                                <span style="color: #64748b; font-size: 10px;">${tw.handle}</span>
-                                <span style="background: rgba(188, 140, 255, 0.15); color: var(--purple); padding: 1px 4px; border-radius: 3px; font-size: 8.5px;">${tw.badge}</span>
+                                <strong style="color: #fff;">${escapeHTML(tw.name)}</strong>
+                                <span style="color: #64748b; font-size: 10px;">${escapeHTML(tw.handle)}</span>
+                                <span style="background: rgba(188, 140, 255, 0.15); color: var(--purple); padding: 1px 4px; border-radius: 3px; font-size: 8.5px;">${escapeHTML(tw.badge)}</span>
                             </div>
-                            <span style="color: #64748b; font-size: 9px;">${tw.time}</span>
+                            <span style="color: #64748b; font-size: 9px;">${escapeHTML(tw.time)}</span>
                         </div>
-                        <div style="color: #cbd5e1; margin-bottom: 4px;">${tw.text}</div>
+                        <div style="color: #cbd5e1; margin-bottom: 4px;">${escapeHTML(tw.text)}</div>
                         <div style="display: flex; gap: 12px; font-size: 9.5px; color: #64748b;">
                             <span>❤️ ${tw.likes}</span>
                             <span>🔁 ${tw.retweets}</span>
@@ -3059,10 +3131,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     tContainer.innerHTML = threads.map(t => `
                         <div style="border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 4px;">
                             <div style="display:flex; justify-content:space-between; color:#fff; font-weight:bold;">
-                                <span>${t.name || t.contact}</span>
-                                <span style="font-size:9px; color:#64748b;">${t.time}</span>
+                                <span>${escapeHTML(t.name || t.contact)}</span>
+                                <span style="font-size:9px; color:#64748b;">${escapeHTML(t.time)}</span>
                             </div>
-                            <div style="color:#94a3b8; font-style:italic;">"${t.last_msg}"</div>
+                            <div style="color:#94a3b8; font-style:italic;">"${escapeHTML(t.last_msg)}"</div>
                         </div>
                     `).join('');
                 }
@@ -3072,8 +3144,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 if (rContainer && txs.length) {
                     rContainer.innerHTML = txs.map(o => `
                         <div style="display:flex; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,0.06); padding-bottom:3px;">
-                            <span>${o.title || o.vendor} (${o.category || o.item || 'UPI Payment'})</span>
-                            <span style="color:#10b981; font-weight:bold;">₹${o.amount_inr || o.price_inr}</span>
+                            <span>${escapeHTML(o.title || o.vendor)} (${escapeHTML(o.category || o.item || 'UPI Payment')})</span>
+                            <span style="color:#10b981; font-weight:bold;">₹${escapeHTML(o.amount_inr || o.price_inr)}</span>
                         </div>
                     `).join('');
                 }
@@ -3112,7 +3184,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
                 const fList = document.getElementById('house-furnishings-list');
                 if (fList && h.room_furnishings) {
-                    fList.innerHTML = h.room_furnishings.map(item => `<div>• ${item}</div>`).join('');
+                    fList.innerHTML = h.room_furnishings.map(item => `<div>• ${escapeHTML(item)}</div>`).join('');
                 }
             } catch(e) { console.error('Error loading housing', e); }
         }
@@ -3135,7 +3207,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     const el = document.createElement('div');
                     el.style.color = '#fbbf24';
                     el.style.fontWeight = 'bold';
-                    el.innerHTML = `✨ <em>${data.animal}</em>: ${data.message}`;
+                    el.textContent = `✨ ${data.animal}: ${data.message}`;
                     feed.prepend(el);
                 }
             } catch(e) { console.error('Error petting fauna', e); }
@@ -3146,10 +3218,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             const pSelect = document.getElementById('phone-citizen-select');
             const hSelect = document.getElementById('housing-citizen-select');
             if (pSelect && pSelect.options.length <= 1) {
-                pSelect.innerHTML = worldData.citizens.map(c => `<option value="${c.id}">${c.name} (${c.role.slice(0, 24)})</option>`).join('');
+                pSelect.innerHTML = worldData.citizens.map(c => `<option value="${c.id}">${escapeHTML(c.name)} (${c.role.slice(0, 24)})</option>`).join('');
             }
             if (hSelect && hSelect.options.length <= 1) {
-                hSelect.innerHTML = worldData.citizens.map(c => `<option value="${c.id}">${c.name} (${c.role.slice(0, 24)})</option>`).join('');
+                hSelect.innerHTML = worldData.citizens.map(c => `<option value="${c.id}">${escapeHTML(c.name)} (${c.role.slice(0, 24)})</option>`).join('');
             }
         }
 
@@ -3218,14 +3290,61 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 """
 
 class WorldHandler(SimpleHTTPRequestHandler):
-    def _send_json(self, data: Any, status: int = 200):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(REQUEST_TIMEOUT_SEC)
+
+    def _allowed_hosts(self) -> Set[str]:
+        allowed = {"localhost", "127.0.0.1", "::1"}
+        allowed.update(
+            name.strip().casefold()
+            for name in os.environ.get("ALPURIS_ALLOWED_HOSTS", "").split(",")
+            if name.strip()
+        )
+        return allowed
+
+    def _request_host_is_allowed(self) -> bool:
+        try:
+            host_parts = urlparse(f"//{self.headers.get('Host', '')}")
+            hostname = (host_parts.hostname or "").casefold()
+            _ = host_parts.port
+        except ValueError:
+            return False
+        return hostname in self._allowed_hosts()
+
+    def _origin_matches_host(self) -> bool:
+        """Reject browser-originated mutations from other origins (CSRF defense)."""
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True  # Non-browser CLI/API clients may omit Origin.
+        parsed_origin = urlparse(origin)
+        host = self.headers.get("Host", "")
+        try:
+            host_parts = urlparse(f"//{host}")
+            origin_port = parsed_origin.port
+            host_port = host_parts.port
+        except ValueError:
+            return False
+        origin_host = (parsed_origin.hostname or "").casefold()
+        request_host = (host_parts.hostname or "").casefold()
+        return (
+            parsed_origin.scheme in {"http", "https"}
+            and origin_host == request_host
+            and self._request_host_is_allowed()
+            and origin_port == host_port
+        )
+
+    def _send_json(self, data: Any, status: int = 200, extra_headers: Optional[Dict[str, str]] = None):
         encoded = json.dumps(data).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net data:; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net data:; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
+        self.send_header("Cache-Control", "no-store")
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(encoded)
         self.wfile.flush()
@@ -3246,7 +3365,10 @@ class WorldHandler(SimpleHTTPRequestHandler):
         try:
             payload = self.rfile.read(length)
             body = json.loads(payload.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except socket.timeout:
+            self._send_json({"status": "error", "message": "Request body timed out"}, status=408)
+            return None
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             self._send_json({"status": "error", "message": "Invalid JSON body"}, status=400)
             return None
         if not isinstance(body, dict):
@@ -3256,19 +3378,32 @@ class WorldHandler(SimpleHTTPRequestHandler):
 
     def do_OPTIONS(self):
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.end_headers()
+
+    def do_HEAD(self):
+        status = 405 if self._request_host_is_allowed() else 403
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
 
     def do_GET(self):
+        if not self._request_host_is_allowed():
+            self._send_json({"status": "error", "message": "Unapproved Host header"}, status=403)
+            return
         parsed = urlparse(self.path)
         if parsed.path == "/" or parsed.path == "/index.html":
             self.send_response(200)
-            self.send_header("Content-type", "text/html")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-type", "text/html; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net data:; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(HTML_TEMPLATE.encode())
+            auth_flag = "true" if API_TOKEN else "false"
+            page = HTML_TEMPLATE.replace("__ALPURIS_API_AUTH_REQUIRED__", auth_flag)
+            self.wfile.write(page.encode("utf-8"))
         elif parsed.path == "/api/state":
             accept_enc = self.headers.get("Accept-Encoding", "")
             with WORLD_LOCK:
@@ -3279,7 +3414,9 @@ class WorldHandler(SimpleHTTPRequestHandler):
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Encoding", "gzip")
                 self.send_header("Content-Length", str(len(gz_data)))
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(gz_data)
                 self.wfile.flush()
@@ -3287,11 +3424,13 @@ class WorldHandler(SimpleHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw_data)))
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(raw_data)
                 self.wfile.flush()
-        elif parsed.path.startswith("/api/zone_blocks"):
+        elif parsed.path == "/api/zone_blocks":
             query_params = _query_params(parsed)
             zone = query_params.get("zone", "Manyata_Tech_Park")
             blocks = WORLD.voxel_world.get_zone_blocks(zone)
@@ -3317,12 +3456,14 @@ class WorldHandler(SimpleHTTPRequestHandler):
                 pass
             client_q = _queue.Queue(maxsize=4)
             with SSE_LOCK:
+                if len(SSE_SUBSCRIBERS) >= MAX_SSE_CLIENTS:
+                    self.send_error(503, "SSE client limit reached")
+                    return
                 SSE_SUBSCRIBERS.append(client_q)
             self.send_response(200)
             self.send_header("Content-type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             # Send current pre-serialized state immediately so browser doesn't wait
             try:
@@ -3381,7 +3522,7 @@ class WorldHandler(SimpleHTTPRequestHandler):
             self._send_json(l_stats)
         elif parsed.path == "/api/diffusion":
             with WORLD_LOCK:
-                d_hops = WORLD.spatial_diffusion.step_spatial_diffusion(WORLD.personas, WORLD.tick_count)
+                d_hops = LAST_TELEMETRY.get("spatial_diffusion", {})
             self._send_json(d_hops)
         elif parsed.path == "/api/workspace":
             now = time.time()
@@ -3399,8 +3540,11 @@ class WorldHandler(SimpleHTTPRequestHandler):
                     fpath = os.path.join(WORKSPACE_DIR, disk_name)
                     if os.path.exists(fpath):
                         try:
-                            with open(fpath, "r") as f:
-                                workspace_files[public_name] = f.read()[-500:]
+                            with open(fpath, "rb") as f:
+                                f.seek(0, os.SEEK_END)
+                                size = f.tell()
+                                f.seek(max(0, size - 500), os.SEEK_SET)
+                                workspace_files[public_name] = f.read(500).decode("utf-8", errors="replace")
                         except Exception:
                             pass
                 WORKSPACE_CACHE["timestamp"] = now
@@ -3511,12 +3655,28 @@ class WorldHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         global LAST_TELEMETRY, AUTO_RUNNING
+        if not self._origin_matches_host():
+            self._send_json({"status": "error", "message": "Cross-origin mutations are not allowed"}, status=403)
+            return
+        if API_TOKEN:
+            scheme, _, supplied_token = self.headers.get("Authorization", "").partition(" ")
+            if scheme.casefold() != "bearer" or not hmac.compare_digest(supplied_token, API_TOKEN):
+                self._send_json({"status": "error", "message": "A valid bearer token is required"}, status=401)
+                return
+        allowed, retry_after = _consume_post_rate_token(self.client_address[0])
+        if not allowed:
+            self._send_json(
+                {"status": "error", "message": "Too many mutation requests"},
+                status=429,
+                extra_headers={"Retry-After": str(retry_after)},
+            )
+            return
         parsed = urlparse(self.path)
         if parsed.path == "/api/command":
             body = self._read_json_body()
             if body is None:
                 return
-            cmd = body.get("command", "")
+            cmd = _bounded_text(body.get("command", ""), 40)
             params = body.get("params", {})
             if not isinstance(params, dict):
                 self._send_json({"status": "error", "message": "params must be an object"}, status=400)
@@ -3524,10 +3684,10 @@ class WorldHandler(SimpleHTTPRequestHandler):
             res = {"status": "error", "message": f"Unknown command: {cmd}"}
             if cmd == "broadcast":
                 with WORLD_LOCK:
-                    res = WORLD.broadcast_executive_directive(params.get("message", ""))
+                    res = WORLD.broadcast_executive_directive(_bounded_text(params.get("message", ""), 1500))
             elif cmd == "macro_event":
                 with WORLD_LOCK:
-                    res = WORLD.trigger_macro_event(params.get("event_type", "MONSOON_FLOOD"))
+                    res = WORLD.trigger_macro_event(_bounded_text(params.get("event_type", "MONSOON_FLOOD"), 80, "MONSOON_FLOOD"))
             elif cmd == "step":
                 with WORLD_LOCK:
                     new_data = WORLD.step()
@@ -3545,6 +3705,9 @@ class WorldHandler(SimpleHTTPRequestHandler):
                 except (TypeError, ValueError):
                     self._send_json({"status": "error", "message": "hour and minute must be integers"}, status=400)
                     return
+                if not (0 <= h <= 23 and 0 <= m <= 59):
+                    self._send_json({"status": "error", "message": "hour must be 0-23 and minute 0-59"}, status=400)
+                    return
                 with WORLD_LOCK:
                     WORLD.clock.set_time(hour=h, minute=m)
                     WORLD._update_weather_and_traffic()
@@ -3555,7 +3718,10 @@ class WorldHandler(SimpleHTTPRequestHandler):
                 res = {"status": "ok", "time": f"{h:02d}:{m:02d}"}
             elif cmd == "direct_message":
                 with WORLD_LOCK:
-                    res = WORLD.direct_message_citizen(params.get("persona_id", "AARAV"), params.get("message", ""))
+                    res = WORLD.direct_message_citizen(
+                        _bounded_text(params.get("persona_id", "AARAV"), 64, "AARAV"),
+                        _bounded_text(params.get("message", ""), 1500),
+                    )
             self._send_json(res)
         elif parsed.path == "/api/step":
             with WORLD_LOCK:
@@ -3574,6 +3740,9 @@ class WorldHandler(SimpleHTTPRequestHandler):
             except (TypeError, ValueError):
                 self._send_json({"status": "error", "message": "hour and minute must be integers"}, status=400)
                 return
+            if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                self._send_json({"status": "error", "message": "hour must be 0-23 and minute 0-59"}, status=400)
+                return
             with WORLD_LOCK:
                 WORLD.clock.set_time(hour=hour, minute=minute)
                 WORLD._update_weather_and_traffic()
@@ -3589,7 +3758,7 @@ class WorldHandler(SimpleHTTPRequestHandler):
             body = self._read_json_body()
             if body is None:
                 return
-            msg = body.get("message", "")
+            msg = _bounded_text(body.get("message", ""), 1500)
             with WORLD_LOCK:
                 res = WORLD.broadcast_executive_directive(msg)
             self._send_json(res)
@@ -3597,14 +3766,20 @@ class WorldHandler(SimpleHTTPRequestHandler):
             body = self._read_json_body()
             if body is None:
                 return
-            zone = body.get("zone", "Manyata_Tech_Park")
+            zone = _bounded_text(body.get("zone", "Manyata_Tech_Park"), 80, "Manyata_Tech_Park")
             try:
                 x = int(body.get("x", 10))
                 y = int(body.get("y", 10))
             except (TypeError, ValueError):
                 self._send_json({"status": "error", "message": "x and y must be integers"}, status=400)
                 return
-            btype = body.get("block_type", "solar_panel")
+            if not (-1000 <= x <= 1000 and -1000 <= y <= 1000):
+                self._send_json({"status": "error", "message": "x and y must be between -1000 and 1000"}, status=400)
+                return
+            if zone not in BENGALURU_ZONES:
+                self._send_json({"status": "error", "message": "Unknown zone"}, status=400)
+                return
+            btype = _bounded_text(body.get("block_type", "solar_panel"), 40, "solar_panel")
             with WORLD_LOCK:
                 res = WORLD.voxel_world.place_block("GOVERNOR", "Lalith (City Governor)", zone, x, y, btype, WORLD.tick_count)
             self._send_json(res)
@@ -3612,8 +3787,8 @@ class WorldHandler(SimpleHTTPRequestHandler):
             body = self._read_json_body()
             if body is None:
                 return
-            pid = body.get("persona_id", "AARAV")
-            msg = body.get("message", "")
+            pid = _bounded_text(body.get("persona_id", "AARAV"), 64, "AARAV")
+            msg = _bounded_text(body.get("message", ""), 1500)
             with WORLD_LOCK:
                 res = WORLD.direct_message_citizen(pid, msg)
             self._send_json(res)
@@ -3621,7 +3796,7 @@ class WorldHandler(SimpleHTTPRequestHandler):
             body = self._read_json_body()
             if body is None:
                 return
-            ev_type = body.get("event_type", "MONSOON_FLOOD")
+            ev_type = _bounded_text(body.get("event_type", "MONSOON_FLOOD"), 80, "MONSOON_FLOOD")
             with WORLD_LOCK:
                 res = WORLD.trigger_macro_event(ev_type)
             self._send_json(res)
@@ -3636,18 +3811,26 @@ class WorldHandler(SimpleHTTPRequestHandler):
             except (TypeError, ValueError):
                 self._send_json({"status": "error", "message": "Numeric campaign fields must be numbers"}, status=400)
                 return
+            if (
+                not all(math.isfinite(value) for value in (price_inr, claimed_utility, actual_quality))
+                or not 0 <= price_inr <= 1_000_000_000
+                or not 0 <= claimed_utility <= 10
+                or not 0 <= actual_quality <= 10
+            ):
+                self._send_json({"status": "error", "message": "Campaign values are outside supported ranges"}, status=400)
+                return
             with WORLD_LOCK:
                 res = WORLD.consumer_marketing.create_or_update_campaign(
-                    campaign_id=body.get("id", f"CAMP-{int(time.time()*1000)%100000}"),
-                    name=body.get("name", "New Innovation"),
-                    tagline=body.get("tagline", "High-performance solution"),
-                    sector=body.get("sector", "TECH_DEV_TOOL"),
+                    campaign_id=_bounded_text(body.get("id", f"CAMP-{int(time.time()*1000)%100000}"), 80),
+                    name=_bounded_text(body.get("name", "New Innovation"), 160, "New Innovation"),
+                    tagline=_bounded_text(body.get("tagline", "High-performance solution"), 300, "High-performance solution"),
+                    sector=_bounded_text(body.get("sector", "TECH_DEV_TOOL"), 64, "TECH_DEV_TOOL"),
                     price_inr=price_inr,
                     claimed_utility=claimed_utility,
                     actual_quality=actual_quality,
-                    variant=body.get("variant", "A"),
-                    channel=body.get("channel", "ALL"),
-                    target_audience=body.get("target_audience", "ALL"),
+                    variant=_bounded_text(body.get("variant", "A"), 40, "A"),
+                    channel=_bounded_text(body.get("channel", "ALL"), 40, "ALL"),
+                    target_audience=_bounded_text(body.get("target_audience", "ALL"), 80, "ALL"),
                     tick=WORLD.tick_count
                 )
             self._send_json(res)
@@ -3663,14 +3846,23 @@ class WorldHandler(SimpleHTTPRequestHandler):
             except (TypeError, ValueError):
                 self._send_json({"status": "error", "message": "Numeric campaign fields must be numbers"}, status=400)
                 return
+            if (
+                not all(math.isfinite(value) for value in (variant_a_price, variant_b_price, claimed_utility, actual_quality))
+                or not 0 <= variant_a_price <= 1_000_000_000
+                or not 0 <= variant_b_price <= 1_000_000_000
+                or not 0 <= claimed_utility <= 10
+                or not 0 <= actual_quality <= 10
+            ):
+                self._send_json({"status": "error", "message": "Campaign values are outside supported ranges"}, status=400)
+                return
             with WORLD_LOCK:
                 camp_a, camp_b = WORLD.consumer_marketing.create_ab_test(
-                    base_id=body.get("base_id", f"AB-{int(time.time()*1000)%100000}"),
-                    name=body.get("name", "Product Test"),
-                    sector=body.get("sector", "TECH_DEV_TOOL"),
-                    variant_a_tagline=body.get("variant_a_tagline", "Technical & Benchmark-Driven"),
+                    base_id=_bounded_text(body.get("base_id", f"AB-{int(time.time()*1000)%100000}"), 80),
+                    name=_bounded_text(body.get("name", "Product Test"), 160, "Product Test"),
+                    sector=_bounded_text(body.get("sector", "TECH_DEV_TOOL"), 64, "TECH_DEV_TOOL"),
+                    variant_a_tagline=_bounded_text(body.get("variant_a_tagline", "Technical & Benchmark-Driven"), 300, "Technical & Benchmark-Driven"),
                     variant_a_price=variant_a_price,
-                    variant_b_tagline=body.get("variant_b_tagline", "Supercharge your workflow! 10x speed"),
+                    variant_b_tagline=_bounded_text(body.get("variant_b_tagline", "Supercharge your workflow! 10x speed"), 300, "Supercharge your workflow! 10x speed"),
                     variant_b_price=variant_b_price,
                     claimed_utility=claimed_utility,
                     actual_quality=actual_quality,
@@ -3681,9 +3873,9 @@ class WorldHandler(SimpleHTTPRequestHandler):
             body = self._read_json_body()
             if body is None:
                 return
-            q = body.get("question", "Would you buy this product?")
-            camp_id = body.get("campaign_id")
-            cohort = body.get("cohort_filter", "ALL")
+            q = _bounded_text(body.get("question", "Would you buy this product?"), 1000, "Would you buy this product?")
+            camp_id = _bounded_text(body.get("campaign_id"), 80) or None
+            cohort = _bounded_text(body.get("cohort_filter", "ALL"), 80, "ALL")
             with WORLD_LOCK:
                 fg_res = WORLD.consumer_marketing.run_synthetic_focus_group(
                     question=q,
@@ -3701,8 +3893,8 @@ class WorldHandler(SimpleHTTPRequestHandler):
             body = self._read_json_body()
             if body is None:
                 return
-            c_name = str(body.get("citizen_name", "Aarav Sharma") or "")
-            u_msg = body.get("message", "How is your architecture scaling today?")
+            c_name = _bounded_text(body.get("citizen_name", "Aarav Sharma"), 100)
+            u_msg = _bounded_text(body.get("message", "How is your architecture scaling today?"), 1000)
             with WORLD_LOCK:
                 cit = None
                 for p in WORLD.personas.values():
@@ -3727,14 +3919,17 @@ class WorldHandler(SimpleHTTPRequestHandler):
             body = self._read_json_body()
             if body is None:
                 return
-            p_name = body.get("product_name", "DevPulse AI")
-            pitch = body.get("pitch", "High-performance developer tooling for Bangalore architects")
+            p_name = _bounded_text(body.get("product_name", "DevPulse AI"), 160, "DevPulse AI")
+            pitch = _bounded_text(body.get("pitch", "High-performance developer tooling for Bangalore architects"), 300, "High-performance developer tooling for Bangalore architects")
             try:
                 price = float(body.get("price_inr", 2499.0))
             except (TypeError, ValueError):
                 self._send_json({"status": "error", "message": "price_inr must be a number"}, status=400)
                 return
-            sector = body.get("sector", "TECH_DEV_TOOL")
+            if not math.isfinite(price) or not 0 <= price <= 1_000_000_000:
+                self._send_json({"status": "error", "message": "price_inr is outside the supported range"}, status=400)
+                return
+            sector = _bounded_text(body.get("sector", "TECH_DEV_TOOL"), 64, "TECH_DEV_TOOL")
             with WORLD_LOCK:
                 ad = WORLD.creative_engine.generate_ad_creative(p_name, pitch, price, sector)
             self._send_json(ad)
@@ -3742,7 +3937,7 @@ class WorldHandler(SimpleHTTPRequestHandler):
             body = self._read_json_body()
             if body is None:
                 return
-            txt = str(body.get("text", "") or "")
+            txt = _bounded_text(body.get("text", ""), 500)
             with WORLD_LOCK:
                 tweet = WORLD.social_os.post_user_tweet(txt)
             self._send_json(tweet)
@@ -3750,9 +3945,9 @@ class WorldHandler(SimpleHTTPRequestHandler):
             body = self._read_json_body()
             if body is None:
                 return
-            c_name = body.get("citizen_name", "Aarav Sharma")
-            a_id = body.get("animal_id", "d1")
-            act = body.get("action", "PET")
+            c_name = _bounded_text(body.get("citizen_name", "Aarav Sharma"), 100, "Aarav Sharma")
+            a_id = _bounded_text(body.get("animal_id", "d1"), 20, "d1")
+            act = _bounded_text(body.get("action", "PET"), 20, "PET")
             with WORLD_LOCK:
                 res = WORLD.fauna_engine.interact_with_fauna(c_name, a_id, act)
             self._send_json(res)
@@ -3763,6 +3958,26 @@ class MetropolisServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
+    def __init__(self, server_address, request_handler_class, bind_and_activate=True):
+        self._request_slots = threading.BoundedSemaphore(MAX_HTTP_CLIENTS)
+        super().__init__(server_address, request_handler_class, bind_and_activate)
+
+    def process_request(self, request, client_address):
+        if not self._request_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
+
     def handle_error(self, request, client_address):
         """Suppress broken pipe and connection reset logs when browser tabs disconnect."""
         ex_type, _, _ = sys.exc_info()
@@ -3770,7 +3985,7 @@ class MetropolisServer(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
-def run_server(port: int = 9090, host: str = "0.0.0.0", interval: float = 3.5, auto: bool = True):
+def run_server(port: int = 9090, host: str = DEFAULT_HOST, interval: float = 3.5, auto: bool = True):
     global CURRENT_SERVER, TICK_INTERVAL_SEC, AUTO_RUNNING
     TICK_INTERVAL_SEC = interval
     AUTO_RUNNING = auto
@@ -3798,11 +4013,6 @@ def run_server(port: int = 9090, host: str = "0.0.0.0", interval: float = 3.5, a
         print("✓ [Bengaluru OS] Server socket closed cleanly.")
 
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description="Bengaluru Living Agent Metropolis OS Runner")
-    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 9090)), help="HTTP Port (default: 9090)")
-    parser.add_argument("--host", type=str, default=os.environ.get("HOST", "0.0.0.0"), help="Host address (default: 0.0.0.0)")
-    parser.add_argument("--interval", type=float, default=float(os.environ.get("TICK_INTERVAL_SEC", 3.5)), help="Tick interval in seconds (default: 3.5)")
-    parser.add_argument("--no-auto", action="store_true", help="Start with autonomous runner paused")
-    args = parser.parse_args()
-    run_server(port=args.port, host=args.host, interval=args.interval, auto=not args.no_auto)
+    from cli import main
+
+    main()

@@ -41,8 +41,17 @@ class ConceptNode:
 
 
 class AssociativeMemoryStream:
-    def __init__(self, citizen_id: str, citizen_name: str, reflection_threshold: float = 35.0):
+    def __init__(
+        self,
+        citizen_id: str,
+        citizen_name: str,
+        reflection_threshold: float = 35.0,
+        max_nodes: int = 500,
+        max_reflections: int = 100,
+    ):
         self.citizen_id = citizen_id
+        self.max_nodes = max(1, int(max_nodes))
+        self.max_reflections = max(1, int(max_reflections))
         self.citizen_name = citizen_name
         self.reflection_threshold = reflection_threshold
         self.accumulated_importance = 0.0
@@ -73,6 +82,7 @@ class AssociativeMemoryStream:
             else:
                 poignancy = random.uniform(3.0, 5.0)
 
+        description = str(description)[:2000]
         node = ConceptNode(
             node_id=self._generate_node_id(),
             node_type=node_type,
@@ -82,6 +92,8 @@ class AssociativeMemoryStream:
             keywords=keywords or []
         )
         self.nodes.append(node)
+        if len(self.nodes) > self.max_nodes:
+            del self.nodes[:-self.max_nodes]
         self.accumulated_importance += node.poignancy
         return node
 
@@ -160,4 +172,6 @@ class AssociativeMemoryStream:
             "node_id": reflection_node.node_id
         }
         self.reflections.append(reflection_record)
+        if len(self.reflections) > self.max_reflections:
+            del self.reflections[:-self.max_reflections]
         return reflection_record

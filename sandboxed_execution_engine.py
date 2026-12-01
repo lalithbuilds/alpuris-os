@@ -1,12 +1,8 @@
-"""
-Sandboxed Execution & Real Code Runtime Engine
-Bengaluru Living Metropolis OS
-- Executes real python code tasks when tech citizens claim bounties on the P2P market
-- AST Security Gate: Blocks dangerous imports (os, subprocess, socket), system calls, and eval/exec
-- Process Group Isolation: Kills runaway processes and child forks without leaving zombie threads
-- Resource Caps: Enforces strict wall-clock timeout and CPU limits
-- Ephemeral Lifecycle: Unlinks temporary task files immediately to prevent disk exhaustion
-- Memory Bounded: Retains capped telemetry buffer preventing heap leaks
+"""Resource-limited runner for trusted simulation tasks (not a hostile-code sandbox).
+
+Tasks run in an isolated Python interpreter with AST checks and process resource limits.
+This is defense in depth, not OS-level isolation: do not execute code supplied by untrusted
+users without running the worker in a separate, least-privileged container or VM.
 """
 
 import os
@@ -43,6 +39,8 @@ FORBIDDEN_ATTRS = {
     "__reduce_ex__", "modules", "gi_frame", "f_globals", "f_builtins", "_getframe",
 }
 _CHILD_MEMORY_BYTES = 512 * 1024 * 1024
+_MAX_TASK_CODE_BYTES = 64 * 1024
+_CHILD_FILE_BYTES = 1024 * 1024
 
 
 def _blocked_name(name: str) -> bool:
@@ -114,6 +112,21 @@ class SandboxedExecutionEngine:
 
     def execute_bounty_task(self, bounty_id: str, title: str, citizen_name: str, task_code: str) -> Dict[str, Any]:
         """Execute a citizen's code in the sandbox and record execution telemetry."""
+        if (
+            not isinstance(task_code, str)
+            or len(task_code) > _MAX_TASK_CODE_BYTES
+            or len(task_code.encode("utf-8", errors="replace")) > _MAX_TASK_CODE_BYTES
+        ):
+            result = {
+                "bounty_id": bounty_id, "title": title, "citizen_name": citizen_name,
+                "script_file": "REJECTED_TASK_SIZE", "git_commit": "", "status": "BLOCKED_SIZE",
+                "exit_code": 126, "elapsed_ms": 0.0, "stdout": "",
+                "stderr": f"Task source exceeds {_MAX_TASK_CODE_BYTES} bytes or is not text.",
+                "timestamp": time.strftime("%H:%M:%S"),
+            }
+            self.execution_history.append(result)
+            return result
+
         git_hash = hashlib.sha1(f"{task_code}:{time.time()}".encode()).hexdigest()[:7]
 
         # Phase 1: AST Pre-Execution Security Gate
@@ -155,6 +168,9 @@ class SandboxedExecutionEngine:
             try:
                 resource.setrlimit(resource.RLIMIT_CPU, (2, 3))
                 resource.setrlimit(resource.RLIMIT_AS, (_CHILD_MEMORY_BYTES, _CHILD_MEMORY_BYTES))
+                resource.setrlimit(resource.RLIMIT_FSIZE, (_CHILD_FILE_BYTES, _CHILD_FILE_BYTES))
+                resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+                resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             except Exception:
                 pass
 

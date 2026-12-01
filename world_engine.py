@@ -63,9 +63,7 @@ except ModuleNotFoundError:
     from citizen_smartphone_engine import CitizenSmartphoneEngine
     from urban_fauna_and_parks_engine import UrbanFaunaAndParksEngine
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ALPURIS_DB_PATH", os.path.join(PROJECT_ROOT, "world_memory.sqlite"))
-WORKSPACE_DIR = os.environ.get("ALPURIS_WORKSPACE_DIR", os.path.join(PROJECT_ROOT, "workspace"))
+from alpuris_paths import DATA_DIR, DB_PATH, PROJECT_ROOT, WORKSPACE_DIR
 
 # Detailed Bengaluru Spatial Sectors with Real GPS Coordinates
 ZONE_METADATA = {
@@ -320,6 +318,22 @@ class LivingWorld:
             """)
             conn.commit()
             conn.close()
+        self.prune_history()
+
+    def prune_history(self, event_limit: int = 50_000, conversation_limit: int = 20_000) -> None:
+        """Bound high-volume world event tables without truncating their newest rows."""
+        with self.db_lock:
+            with sqlite3.connect(DB_PATH, timeout=10) as conn:
+                conn.execute(
+                    "DELETE FROM world_events WHERE id NOT IN "
+                    "(SELECT id FROM world_events ORDER BY id DESC LIMIT ?)",
+                    (max(0, int(event_limit)),),
+                )
+                conn.execute(
+                    "DELETE FROM world_conversations WHERE id NOT IN "
+                    "(SELECT id FROM world_conversations ORDER BY id DESC LIMIT ?)",
+                    (max(0, int(conversation_limit)),),
+                )
 
     def _spawn_all_100_citizens(self):
         citizens = [
@@ -576,6 +590,7 @@ class LivingWorld:
         for p in self.personas.values():
             p.perceive(f"GOVERNOR DECREE from Lalith: '{directive_text}'", stress_impact=0.30)
             p.known_rumors.append(f"Governor Lalith ordered: {directive_text[:35]}")
+            del p.known_rumors[:-100]
             p.set_speech_bubble(f"Alert: {directive_text[:30]}")
         self.log_event("GOVERNOR", "Lalith (City Governor)", "City Administration", "All_Bengaluru", f"[BROADCAST] {directive_text}", 0.5)
         self.event_bus.publish("governor_directive", {
@@ -640,6 +655,7 @@ class LivingWorld:
         for p in self.personas.values():
             p.perceive(f"MACRO ALERT: {desc}", stress_impact=impact)
             p.known_rumors.append(desc[:40])
+            del p.known_rumors[:-100]
 
         self.log_event("MACRO_EVENT", "Bengaluru City Ops", "Emergency Operations", "All_Bengaluru", desc, 0.4)
         self.event_bus.publish("macro_event", {
@@ -1247,7 +1263,9 @@ class LivingWorld:
             for target_p in targets:
                 target_p.perceive(f"CITY ALERT: {s_name}", s_impact)
                 target_p.known_rumors.append(s_name)
+                del target_p.known_rumors[:-100]
                 target_p.onsets.append(round(random.uniform(1.2, 4.2), 2))
+                del target_p.onsets[:-200]
 
         # 2. Step ALL 100 Citizens Simultaneously in Parallel
         with concurrent.futures.ThreadPoolExecutor(max_workers=60) as executor:
@@ -1441,6 +1459,10 @@ class LivingWorld:
             "named_cats": self.fauna_engine.cats,
             "bengaluru_parks": self.fauna_engine.parks
         }
+        if self.tick_count % 100 == 0:
+            self.prune_history()
+            self.life_economy.prune_history()
+            self.consumer_marketing.prune_history()
         return telemetry
 
 

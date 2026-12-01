@@ -660,6 +660,7 @@ class Persona:
             reflection = self.memory.reflect()
             if reflection:
                 self.computer_logs.append(f"[Cognition] {reflection.content}")
+                del self.computer_logs[:-20]
         if len(self.memory.nodes) > 40:
             self.memory.compact(max_nodes=30)
 
@@ -844,9 +845,11 @@ class Persona:
         # Rumor Diffusion: Share rumors between citizens
         if self.known_rumors and not partner.known_rumors:
             partner.known_rumors.append(self.known_rumors[-1])
+            del partner.known_rumors[:-100]
             partner.perceive(f"Rumor from {self.name}: {self.known_rumors[-1]}", stress_impact=0.1)
         elif partner.known_rumors and not self.known_rumors:
             self.known_rumors.append(partner.known_rumors[-1])
+            del self.known_rumors[:-100]
             self.perceive(f"Rumor from {partner.name}: {partner.known_rumors[-1]}", stress_impact=0.1)
 
         # Social Affinity

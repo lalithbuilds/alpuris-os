@@ -15,8 +15,7 @@ import sqlite3
 import threading
 from typing import Dict, List, Any, Optional
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ALPURIS_DB_PATH", os.path.join(PROJECT_ROOT, "world_memory.sqlite"))
+from alpuris_paths import DB_PATH
 
 COMMUNITY_GROUPS = [
     {
@@ -191,6 +190,7 @@ class MetropolisSocialAndCommunity:
             self.tweets = self.tweets[:25]
 
     def post_user_tweet(self, text: str, handle: str = "@Governor_Lalith", name: str = "Lalith (Governor)") -> Dict[str, Any]:
+        text = str(text or "").strip()[:500]
         t = {
             "handle": handle,
             "name": name,
@@ -202,6 +202,7 @@ class MetropolisSocialAndCommunity:
             "tags": ["#GovernorDirective", "#BengaluruMetropolis"]
         }
         self.tweets.insert(0, t)
+        self.tweets = self.tweets[:25]
         return t
 
     def get_social_state(self) -> Dict[str, Any]:

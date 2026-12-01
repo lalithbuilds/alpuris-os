@@ -8,7 +8,7 @@ version = "4.5.0"
 description = "ALPURIS OS: Sovereign Living Agent Metropolis Engine. Created by Lalith Alpuri. 100 Autonomous AI Citizens, PIANO Dual-Speed Cognition, 3D Voxel World, Real-World Economy & Stock Market"
 readme = "README.md"
 authors = [{ name = "Lalith Alpuri", email = "lalith070804@gmail.com" }]
-license = { text = "MIT" }
+license = "MIT"
 requires-python = ">=3.10"
 keywords = [
     "lalith-alpuri",
@@ -26,7 +26,6 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -49,13 +48,45 @@ neural = [
 ]
 
 [project.scripts]
-alpuris = "server:run_server"
-metropolis = "server:run_server"
+alpuris = "cli:main"
+metropolis = "cli:main"
 
 [project.urls]
 Homepage = "https://github.com/lalithbuilds/alpuris-os"
 Repository = "https://github.com/lalithbuilds/alpuris-os"
 Documentation = "https://github.com/lalithbuilds/alpuris-os#readme"
+
+[tool.setuptools]
+py-modules = [
+    "alpuris_paths",
+    "cli",
+    "ad_creative_and_visual_engine",
+    "citizen_homes_and_housing_engine",
+    "citizen_smartphone_engine",
+    "citizen_vector_brain",
+    "cognitive_core",
+    "computer_skills",
+    "consumer_marketing_engine",
+    "life_and_economy_engine",
+    "live_tv_network",
+    "metropolis_social_and_community",
+    "mortality_and_lifecycle_engine",
+    "realtime_data_feed",
+    "sandboxed_execution_engine",
+    "server",
+    "smallville_memory",
+    "social_and_market",
+    "spatial_diffusion_engine",
+    "urban_fauna_and_parks_engine",
+    "voxel_world",
+    "webhook_bridge",
+    "world_engine",
+]
+packages = ["static"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+static = ["*.js", "*.png"]
 
 [tool.pytest.ini_options]
 minversion = "7.0"

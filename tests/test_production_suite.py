@@ -494,6 +494,14 @@ class TestHTTPServerEndpoints(unittest.TestCase):
         conn.close()
         return resp.status, resp.getheader("Content-Type"), payload
 
+    def test_dashboard_security_headers(self):
+        with urllib.request.urlopen(f"{self.base_url}/", timeout=5.0) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("default-src 'self'", response.headers.get("Content-Security-Policy", ""))
+            self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+            self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
+
     def test_static_files_stay_inside_static_dir(self):
         """Legitimate static assets load, and path traversal cannot read the repo."""
         status, content_type, payload = self._raw_request("GET", "/static/voxel_3d_engine.js")
@@ -546,6 +554,226 @@ class TestHTTPServerEndpoints(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         self.assertIn("integers", payload.decode())
+
+        status, _, payload = self._raw_request(
+            "POST", "/api/set_time",
+            body=json.dumps({"hour": 99, "minute": 0}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("0-23", payload.decode())
+
+        status, _, payload = self._raw_request(
+            "POST", "/api/place_voxel",
+            body=json.dumps({"zone": "unknown", "x": 1, "y": 1}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("Unknown zone", payload.decode())
+
+        status, _, payload = self._raw_request(
+            "POST", "/api/campaign/launch",
+            body=json.dumps({"price_inr": float("nan")}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("supported ranges", payload.decode())
+
+        status, _, payload = self._raw_request(
+            "POST", "/api/broadcast", body=b" " * (server.MAX_JSON_BODY + 1),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("allowed size", payload.decode())
+
+    def test_post_rate_limit_is_enforced_by_http_handler(self):
+        previous_capacity = server.POST_RATE_CAPACITY
+        previous_window = server.POST_RATE_WINDOW_SEC
+        previous_state = dict(server._POST_RATE_STATE)
+        previous_auto = server.AUTO_RUNNING
+        try:
+            server.POST_RATE_CAPACITY = 1
+            server.POST_RATE_WINDOW_SEC = 60.0
+            server._POST_RATE_STATE.clear()
+            status, _, _ = self._raw_request("POST", "/api/toggle_auto")
+            self.assertEqual(status, 200)
+            status, content_type, payload = self._raw_request("POST", "/api/toggle_auto")
+            self.assertEqual(status, 429)
+            self.assertEqual(content_type, "application/json")
+            self.assertIn("Too many mutation requests", payload.decode())
+        finally:
+            server.POST_RATE_CAPACITY = previous_capacity
+            server.POST_RATE_WINDOW_SEC = previous_window
+            server._POST_RATE_STATE.clear()
+            server._POST_RATE_STATE.update(previous_state)
+            server.AUTO_RUNNING = previous_auto
+
+    def test_cross_origin_mutations_are_rejected_without_cors(self):
+        before = server.AUTO_RUNNING
+        status, _, payload = self._raw_request(
+            "POST", "/api/toggle_auto", headers={"Origin": "https://attacker.example"}
+        )
+        self.assertEqual(status, 403)
+        self.assertIn("Cross-origin", payload.decode())
+        self.assertEqual(server.AUTO_RUNNING, before)
+
+        from urllib.parse import urlparse as _urlparse
+        parsed = _urlparse(self.base_url)
+        rebound_host = f"attacker.example:{parsed.port}"
+        status, _, _ = self._raw_request("POST", "/api/toggle_auto", headers={
+            "Host": rebound_host, "Origin": f"http://{rebound_host}"
+        })
+        self.assertEqual(status, 403)
+        self.assertEqual(server.AUTO_RUNNING, before)
+
+        status, _, payload = self._raw_request(
+            "GET", "/api/state", headers={"Host": rebound_host}
+        )
+        self.assertEqual(status, 403)
+        self.assertIn("Unapproved Host", payload.decode())
+        status, _, _ = self._raw_request(
+            "HEAD", "/", headers={"Host": rebound_host}
+        )
+        self.assertEqual(status, 403)
+
+        same_origin = self.base_url
+        status, _, _ = self._raw_request("POST", "/api/toggle_auto", headers={"Origin": same_origin})
+        self.assertEqual(status, 200)
+        self.assertNotEqual(server.AUTO_RUNNING, before)
+        status, _, _ = self._raw_request("POST", "/api/toggle_auto", headers={"Origin": same_origin})
+        self.assertEqual(status, 200)
+        self.assertEqual(server.AUTO_RUNNING, before)
+
+        status, _, _ = self._raw_request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        status, _, _ = self._raw_request("OPTIONS", "/api/toggle_auto", headers={
+            "Origin": "https://attacker.example", "Access-Control-Request-Method": "POST"
+        })
+        self.assertEqual(status, 204)
+        # A 204 preflight without Access-Control-Allow-Origin is not CORS permission.
+        import http.client
+        from urllib.parse import urlparse as _urlparse
+        parsed = _urlparse(self.base_url)
+        conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+        conn.request("OPTIONS", "/api/toggle_auto", headers={
+            "Origin": "https://attacker.example", "Access-Control-Request-Method": "POST"
+        })
+        response = conn.getresponse()
+        response.read()
+        self.assertIsNone(response.getheader("Access-Control-Allow-Origin"))
+        conn.close()
+
+    def test_configured_api_token_protects_mutations(self):
+        previous_token = server.API_TOKEN
+        previous_auto = server.AUTO_RUNNING
+        try:
+            server.API_TOKEN = "test-only-secret-32-characters-long"
+            status, _, payload = self._raw_request("POST", "/api/toggle_auto", headers={
+                "Origin": self.base_url
+            })
+            self.assertEqual(status, 401)
+            self.assertIn("bearer token", payload.decode())
+            self.assertEqual(server.AUTO_RUNNING, previous_auto)
+
+            status, _, _ = self._raw_request("POST", "/api/toggle_auto", headers={
+                "Origin": self.base_url,
+                "Authorization": "Bearer test-only-secret-32-characters-long",
+            })
+            self.assertEqual(status, 200)
+            self.assertNotEqual(server.AUTO_RUNNING, previous_auto)
+            status, _, _ = self._raw_request("POST", "/api/toggle_auto", headers={
+                "Origin": self.base_url,
+                "Authorization": "Bearer test-only-secret-32-characters-long",
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(server.AUTO_RUNNING, previous_auto)
+
+            status, _, page = self._raw_request("GET", "/")
+            self.assertEqual(status, 200)
+            self.assertIn(b"const API_AUTH_REQUIRED = true", page)
+        finally:
+            server.API_TOKEN = previous_token
+            server.AUTO_RUNNING = previous_auto
+
+    def test_all_engines_share_the_configured_sqlite_path(self):
+        from alpuris_paths import DB_PATH as central_db_path
+        from consumer_marketing_engine import DB_PATH as marketing_db_path
+        from life_and_economy_engine import DB_PATH as economy_db_path
+        from metropolis_social_and_community import DB_PATH as social_db_path
+        from social_and_market import DB_PATH as market_db_path
+        from voxel_world import DB_PATH as voxel_db_path
+        self.assertEqual({
+            central_db_path, world_engine.DB_PATH, marketing_db_path, economy_db_path,
+            social_db_path, market_db_path, voxel_db_path,
+        }, {DB_PATH})
+
+    def test_sse_connections_are_capped(self):
+        previous_limit = server.MAX_SSE_CLIENTS
+        try:
+            server.MAX_SSE_CLIENTS = 0
+            status, _, _ = self._raw_request("GET", "/api/stream")
+            self.assertEqual(status, 503)
+        finally:
+            server.MAX_SSE_CLIENTS = previous_limit
+
+    def test_request_body_read_has_a_deadline(self):
+        import http.client
+        from urllib.parse import urlparse as _urlparse
+        previous_timeout = server.REQUEST_TIMEOUT_SEC
+        conn = None
+        try:
+            server.REQUEST_TIMEOUT_SEC = 0.2
+            parsed = _urlparse(self.base_url)
+            conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+            conn.putrequest("POST", "/api/broadcast")
+            conn.putheader("Host", parsed.netloc)
+            conn.putheader("Content-Length", "5")
+            conn.endheaders()
+            conn.send(b"{")
+            response = conn.getresponse()
+            self.assertEqual(response.status, 408)
+            self.assertIn("timed out", response.read().decode())
+        finally:
+            server.REQUEST_TIMEOUT_SEC = previous_timeout
+            if conn:
+                conn.close()
+
+    def test_dashboard_escapes_user_text_and_svg_generator_escapes_xml(self):
+        self.assertIn("${escapeHTML(tw.text)}", server.HTML_TEMPLATE)
+        self.assertIn("${escapeHTML(tw.name)}", server.HTML_TEMPLATE)
+        from ad_creative_and_visual_engine import AdCreativeAndVisualEngine
+        creative = AdCreativeAndVisualEngine().generate_ad_creative(
+            "<script>alert(1)</script>", "<img src=x onerror=alert(1)>", 1, "GENERAL"
+        )
+        self.assertIn("&lt;script&gt;", creative["svg_markup"])
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(creative["svg_markup"])
+        namespace = "{http://www.w3.org/2000/svg}"
+        self.assertIsNone(root.find(f".//{namespace}script"))
+
+    def test_diffusion_get_is_read_only(self):
+        before = WORLD.spatial_diffusion.total_transmissions
+        status, _, payload = self._raw_request("GET", "/api/diffusion")
+        self.assertEqual(status, 200)
+        self.assertIsInstance(json.loads(payload.decode()), dict)
+        self.assertEqual(WORLD.spatial_diffusion.total_transmissions, before)
+
+    def test_server_defaults_to_loopback(self):
+        import inspect
+        self.assertEqual(inspect.signature(server.run_server).parameters["host"].default, "127.0.0.1")
+
+    def test_cli_help_exits_without_starting_server(self):
+        import subprocess
+        result = subprocess.run(
+            [sys.executable, "-m", "cli", "--help"],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        self.assertIn("--port", result.stdout)
+        self.assertIn("127.0.0.1", result.stdout)
 
     def test_citizen_zero_matches_documented_dossier(self):
         """id=0 is the first citizen, and the dossier includes net worth and a thought."""
@@ -630,6 +858,11 @@ class TestSandboxExecutionSafety(unittest.TestCase):
         self.assertEqual(res["exit_code"], 124)
         self.assertIn("Execution timed out", res["stderr"])
         self.assertLess(elapsed, 5.0, "Execution took longer than allowed timeout envelope")
+
+    def test_sandbox_rejects_oversized_task_source(self):
+        from sandboxed_execution_engine import _MAX_TASK_CODE_BYTES
+        result = self.engine.execute_bounty_task("BNT-LARGE", "large task", "Tester", " " * (_MAX_TASK_CODE_BYTES + 1))
+        self.assertEqual(result["status"], "BLOCKED_SIZE")
 
     def test_sandbox_output_truncation_safety(self):
         """Verify massive stdout generation is truncated safely to 1000 characters."""
@@ -940,8 +1173,133 @@ class TestOrnsteinUhlenbeckAndMacroFlow(unittest.TestCase):
             self.assertGreaterEqual(stats["density_factor"], 0.0)
 
 
+class TestRuntimeMemoryBounds(unittest.TestCase):
+    def test_mutation_rate_limiter_has_a_bounded_burst(self):
+        previous_capacity = server.POST_RATE_CAPACITY
+        previous_window = server.POST_RATE_WINDOW_SEC
+        previous_state = dict(server._POST_RATE_STATE)
+        try:
+            server.POST_RATE_CAPACITY = 1
+            server.POST_RATE_WINDOW_SEC = 60.0
+            server._POST_RATE_STATE.clear()
+            self.assertEqual(server._consume_post_rate_token("rate-test"), (True, 0))
+            allowed, retry = server._consume_post_rate_token("rate-test")
+            self.assertFalse(allowed)
+            self.assertGreaterEqual(retry, 1)
+        finally:
+            server.POST_RATE_CAPACITY = previous_capacity
+            server.POST_RATE_WINDOW_SEC = previous_window
+            server._POST_RATE_STATE.clear()
+            server._POST_RATE_STATE.update(previous_state)
+
+    def test_vector_memories_and_social_posts_are_bounded(self):
+        from citizen_vector_brain import CitizenVectorBrain
+        from metropolis_social_and_community import MetropolisSocialAndCommunity
+
+        brain = CitizenVectorBrain(max_memories_per_citizen=3, max_text_chars=8)
+        for index in range(5):
+            brain.store_memory("C1", "Citizen", f"memory-{index}-long", "TEST", index)
+        self.assertEqual(brain.get_total_indexed_memories(), 3)
+        self.assertEqual(len(brain.citizen_memories["C1"][-1][1]["text"]), 8)
+
+        social = MetropolisSocialAndCommunity.__new__(MetropolisSocialAndCommunity)
+        social.tweets = []
+        for index in range(30):
+            social.post_user_tweet("x" * 1000 + str(index))
+        self.assertEqual(len(social.tweets), 25)
+        self.assertLessEqual(len(social.tweets[0]["text"]), 500)
+
+    def test_spatial_diffusion_history_stays_bounded(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from spatial_diffusion_engine import SpatialDiffusionEngine
+
+        citizens = {
+            str(index): SimpleNamespace(location="same-zone", name=f"C{index}", role="Tester")
+            for index in range(3)
+        }
+        engine = SpatialDiffusionEngine()
+        engine.step_spatial_diffusion(citizens, tick=0)
+        with mock.patch("spatial_diffusion_engine.random.random", return_value=0.0):
+            for tick in range(510):
+                engine.step_spatial_diffusion(citizens, tick=tick)
+        self.assertEqual(len(engine.active_infections), 500)
+        self.assertGreater(engine.total_transmissions, 500)
+
+
 class TestLedgerSecurityAndProcessLock(unittest.TestCase):
     """Regression coverage for treasury posting, stored-literal loading, env files, and the PID lock."""
+
+    def test_estate_transfer_happens_only_once_per_citizen(self):
+        from cognitive_core import Persona
+        from mortality_and_lifecycle_engine import LifecycleAndMortalityEngine
+        elder = Persona("ELDER", "Elder Tester", "Retired Engineer", "Manyata_Tech_Park", "Systems")
+        heir = Persona("HEIR", "Heir Tester", "Engineer", "Manyata_Tech_Park", "Systems")
+        elder.biological_age = 80
+        elder.health_score = 70.0
+        heir.biological_age = 30
+        engine = LifecycleAndMortalityEngine()
+        citizens = {elder.id: elder, heir.id: heir}
+        engine.step_lifecycle(citizens, [], tick=20)
+        heir_balance_after_transfer = heir.wallet_inr
+        self.assertTrue(elder.estate_settled)
+        self.assertEqual(len(engine.inheritance_ledger), 1)
+        engine.step_lifecycle(citizens, [], tick=40)
+        self.assertEqual(len(engine.inheritance_ledger), 1)
+        self.assertEqual(heir.wallet_inr, heir_balance_after_transfer)
+
+    def test_append_only_database_histories_are_pruned_to_limits(self):
+        import sqlite3
+        import tempfile
+        from consumer_marketing_engine import ConsumerMarketingEngine
+
+        db_path = os.path.join(tempfile.mkdtemp(), "retention.sqlite")
+        economy = LifeAndEconomyEngine(db_path=db_path)
+        marketing = ConsumerMarketingEngine(db_path=db_path)
+        with sqlite3.connect(db_path) as conn:
+            for tick in range(5):
+                conn.execute(
+                    "INSERT INTO macro_economy_ledger "
+                    "(tick,gdp_crores,gdp_growth,consumption_cr,investment_cr,govt_cr,net_exports_cr,timestamp) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (tick, 1, 1, 1, 1, 1, 1, time.time()),
+                )
+                conn.execute(
+                    "INSERT INTO life_milestones "
+                    "(tick,event_type,title,description,citizens_involved,highlight_icon,created_at) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (tick, "TEST", str(tick), "test", "", "*", time.time()),
+                )
+                conn.execute(
+                    "INSERT INTO consumer_transactions "
+                    "(campaign_id,citizen_id,citizen_name,tick,price_inr,decision,thought_monologue,timestamp) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    ("test", str(tick), "tester", tick, 1, "REJECT", "test", time.time()),
+                )
+                conn.execute(
+                    "INSERT INTO consumer_focus_groups "
+                    "(campaign_id,question,cohort_filter,tick,summary_json,quotes_json,timestamp) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    ("test", "q", "ALL", tick, "{}", "[]", time.time()),
+                )
+        economy.prune_history(macro_limit=2, milestone_limit=2)
+        marketing.prune_history(transaction_limit=2, focus_group_limit=2)
+        with sqlite3.connect(db_path) as conn:
+            for table in ("macro_economy_ledger", "life_milestones", "consumer_transactions", "consumer_focus_groups"):
+                self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 2, table)
+            conn.execute("CREATE TABLE world_events (id INTEGER PRIMARY KEY)")
+            conn.execute("CREATE TABLE world_conversations (id INTEGER PRIMARY KEY)")
+            conn.executemany("INSERT INTO world_events (id) VALUES (?)", [(i,) for i in range(5)])
+            conn.executemany("INSERT INTO world_conversations (id) VALUES (?)", [(i,) for i in range(5)])
+        original_path = world_engine.DB_PATH
+        try:
+            world_engine.DB_PATH = db_path
+            WORLD.prune_history(event_limit=2, conversation_limit=2)
+        finally:
+            world_engine.DB_PATH = original_path
+        with sqlite3.connect(db_path) as conn:
+            for table in ("world_events", "world_conversations"):
+                self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 2, table)
 
     def test_withheld_tax_is_credited_to_treasury_once(self):
         import tempfile

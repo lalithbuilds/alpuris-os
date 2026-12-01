@@ -108,7 +108,7 @@ class LifecycleAndMortalityEngine:
                         })
 
                 # Generational Succession / Succession Will (Rare event for extreme age/health)
-                if c.biological_age >= 80 or c.health_score < 15.0:
+                if not getattr(c, "estate_settled", False) and (c.biological_age >= 80 or c.health_score < 15.0):
                     candidates = [other for other in citizens.values() if other.name != c.name and getattr(other, "biological_age", 30) < 45]
                     if candidates:
                         # Prioritize apprentice in same department
@@ -121,6 +121,7 @@ class LifecycleAndMortalityEngine:
                         c.health_score = 70.0  # Medical stabilization at Narayana Health Clinic
                         c.biological_age = min(85, c.biological_age) # Dignified senior tenure
                         c.role = f"Emeritus Elder ({getattr(c, 'department', 'General')})"
+                        c.estate_settled = True
 
                         rec = {
                             "type": "ESTATE_INHERITANCE",

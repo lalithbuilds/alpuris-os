@@ -19,6 +19,8 @@ import sqlite3
 import threading
 from typing import Dict, List, Any, Optional, Tuple
 
+from alpuris_paths import DB_PATH
+
 
 def _load_stored_list(raw: Any) -> List[Any]:
     """Decode a JSON list, or a legacy Python literal written by older builds.
@@ -39,9 +41,6 @@ def _load_stored_list(raw: Any) -> List[Any]:
         except (ValueError, SyntaxError, MemoryError, TypeError):
             return []
     return value if isinstance(value, list) else []
-
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ALPURIS_DB_PATH", os.path.join(PROJECT_ROOT, "world_memory.sqlite"))
 
 # Startup archetypes founded by ambitious Bangalore citizens
 STARTUP_TEMPLATES = [
@@ -115,6 +114,7 @@ class LifeAndEconomyEngine:
         }
 
         self._init_db()
+        self.prune_history()
         self._load_state()
 
     def _init_db(self):
@@ -191,6 +191,21 @@ class LifeAndEconomyEngine:
 
             conn.commit()
             conn.close()
+
+    def prune_history(self, macro_limit: int = 10_000, milestone_limit: int = 10_000) -> None:
+        """Bound append-only economic and civic history tables."""
+        with self.lock:
+            with sqlite3.connect(self.db_path, timeout=10) as conn:
+                conn.execute(
+                    "DELETE FROM macro_economy_ledger WHERE id NOT IN "
+                    "(SELECT id FROM macro_economy_ledger ORDER BY id DESC LIMIT ?)",
+                    (max(0, int(macro_limit)),),
+                )
+                conn.execute(
+                    "DELETE FROM life_milestones WHERE id NOT IN "
+                    "(SELECT id FROM life_milestones ORDER BY id DESC LIMIT ?)",
+                    (max(0, int(milestone_limit)),),
+                )
 
     def _load_state(self):
         with self.lock:

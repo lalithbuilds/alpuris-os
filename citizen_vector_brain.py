@@ -11,8 +11,10 @@ import time
 from typing import Dict, Any, List, Tuple
 
 class CitizenVectorBrain:
-    def __init__(self, vector_dim: int = 32):
+    def __init__(self, vector_dim: int = 32, max_memories_per_citizen: int = 1000, max_text_chars: int = 2000):
         self.vector_dim = vector_dim
+        self.max_memories_per_citizen = max(1, int(max_memories_per_citizen))
+        self.max_text_chars = max(1, int(max_text_chars))
         # citizen_id -> list of (vector, memory_dict)
         self.citizen_memories: Dict[str, List[Tuple[List[float], Dict[str, Any]]]] = {}
 
@@ -30,6 +32,7 @@ class CitizenVectorBrain:
         return [x / norm for x in vec]
 
     def store_memory(self, citizen_id: str, citizen_name: str, memory_text: str, context_type: str, tick: int):
+        memory_text = str(memory_text)[:self.max_text_chars]
         vec = self._pseudo_embed(memory_text)
         record = {
             "citizen_id": citizen_id,
@@ -41,7 +44,10 @@ class CitizenVectorBrain:
         }
         if citizen_id not in self.citizen_memories:
             self.citizen_memories[citizen_id] = []
-        self.citizen_memories[citizen_id].append((vec, record))
+        memories = self.citizen_memories[citizen_id]
+        memories.append((vec, record))
+        if len(memories) > self.max_memories_per_citizen:
+            del memories[:-self.max_memories_per_citizen]
 
     def recall_semantic(self, citizen_id: str, query: str, top_k: int = 3) -> List[Dict[str, Any]]:
         if citizen_id not in self.citizen_memories:

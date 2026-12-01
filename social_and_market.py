@@ -10,8 +10,7 @@ import sqlite3
 import threading
 from typing import Dict, List, Any, Optional
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ALPURIS_DB_PATH", os.path.join(PROJECT_ROOT, "world_memory.sqlite"))
+from alpuris_paths import DB_PATH
 
 class SocialGraph:
     def __init__(self, db_path: str = DB_PATH):
