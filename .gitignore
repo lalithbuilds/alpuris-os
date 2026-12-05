@@ -5,6 +5,7 @@
 !*.env.example
 
 # Databases & Large Simulation State
+data/
 *.sqlite
 *.sqlite*
 *.db

@@ -160,8 +160,10 @@ class ContinuousGLMDaemon:
             return f"Error writing file {path}: {e}"
 
     def tool_run_command(self, command: str) -> str:
+        import shlex
         try:
-            res = subprocess.run(command, shell=True, cwd=self.repo_root, capture_output=True, text=True, timeout=90)
+            args = shlex.split(command) if isinstance(command, str) else list(command)
+            res = subprocess.run(args, shell=False, cwd=self.repo_root, capture_output=True, text=True, timeout=90)
             return f"Exit Code: {res.returncode}\nSTDOUT:\n{res.stdout.strip()[:2500]}\nSTDERR:\n{res.stderr.strip()[:1000]}"
         except Exception as e:
             return f"Error running command: {e}"
@@ -374,18 +376,19 @@ class ContinuousGLMDaemon:
         else:
             self._log(f"⚠️ Test failure observed:\n{test_out[:400]}")
 
-        # Step 6: Git Checkpoint & Push
-        self._log("📦 Checking Git status and pushing verified progress...")
-        self.tool_run_command("git add workspace/ tests/ static/ world_engine.py scripts/")
-        commit_msg = f"feat(autonomous): GLM-5.2 sovereign engineering cycle #{cycle_num} verified [tokens: {self.metrics['total_tokens_consumed']}]"
-        commit_res = self.tool_run_command(f'git commit -m "{commit_msg}"')
-        if "nothing to commit" not in commit_res:
-            self._log(f"✓ Git Committed: {commit_msg}")
-            push_res = self.tool_run_command("git push origin main")
-            self._log(f"✓ Git Pushed to GitHub: {push_res[:150]}")
-            self.metrics["last_git_commit"] = commit_msg
-        else:
-            self._log("✓ Git workspace clean. No new changes to commit.")
+        # Step 6: Optional Git Checkpoint & Push (disabled unless --push is passed)
+        if getattr(self, "enable_push", False):
+            self._log("📦 Checking Git status and pushing verified progress...")
+            self.tool_run_command("git add workspace/ tests/ static/ world_engine.py scripts/")
+            commit_msg = f"feat(autonomous): GLM-5.2 sovereign engineering cycle #{cycle_num} verified [tokens: {self.metrics['total_tokens_consumed']}]"
+            commit_res = self.tool_run_command(["git", "commit", "-m", commit_msg])
+            if "nothing to commit" not in commit_res:
+                self._log(f"✓ Git Committed: {commit_msg}")
+                push_res = self.tool_run_command("git push origin main")
+                self._log(f"✓ Git Pushed to GitHub: {push_res[:150]}")
+                self.metrics["last_git_commit"] = commit_msg
+            else:
+                self._log("✓ Git workspace clean. No new changes to commit.")
 
         self.metrics["last_cycle_timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ")
         self._save_metrics()

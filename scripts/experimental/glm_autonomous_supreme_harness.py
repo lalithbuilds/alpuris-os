@@ -116,8 +116,10 @@ class SupremeGLMSwarm:
             return f"Error editing {path}: {e}"
 
     def tool_run_command(self, cmd: str) -> str:
+        import shlex
         try:
-            res = subprocess.run(cmd, shell=True, cwd=self.repo_root, capture_output=True, text=True, timeout=90)
+            args = shlex.split(cmd) if isinstance(cmd, str) else list(cmd)
+            res = subprocess.run(args, shell=False, cwd=self.repo_root, capture_output=True, text=True, timeout=90)
             return f"Exit Code: {res.returncode}\n{res.stdout.strip()[:2000]}\n{res.stderr.strip()[:1000]}"
         except Exception as e:
             return f"Command error: {e}"
@@ -316,13 +318,14 @@ class SupremeGLMSwarm:
         else:
             self._log(f"⚠️ Test results:\n{test_out[:300]}")
 
-        # 6. Git Production Push
-        self._log("📦 Pushing verified progress to GitHub...")
-        self.tool_run_command("git add workspace/ tests/ world_engine.py scripts/")
-        commit_msg = f"feat(swarm): GLM-5.3 & GLM-5.2 supreme sovereign cycle #{cycle} [tokens: {self.metrics['total_tokens_consumed']}]"
-        self.tool_run_command(f'git commit -m "{commit_msg}"')
-        push_res = self.tool_run_command("git push origin main")
-        self._log(f"✓ Git Remote Synced: {push_res[:120]}")
+        # 6. Optional Git Checkpoint & Push (disabled unless --push is passed)
+        if getattr(self, "enable_push", False):
+            self._log("📦 Pushing verified progress to GitHub...")
+            self.tool_run_command("git add workspace/ tests/ world_engine.py scripts/")
+            commit_msg = f"feat(swarm): GLM-5.3 & GLM-5.2 supreme sovereign cycle #{cycle} [tokens: {self.metrics['total_tokens_consumed']}]"
+            self.tool_run_command(["git", "commit", "-m", commit_msg])
+            push_res = self.tool_run_command("git push origin main")
+            self._log(f"✓ Git Remote Synced: {push_res[:120]}")
 
         self._log(f"🎉 Cycle #{cycle} Complete | Total Tokens: {self.metrics['total_tokens_consumed']} | Cost: ${self.metrics['total_cost_usd']:.4f}\n")
 
@@ -333,6 +336,7 @@ if __name__ == "__main__":
     parser.add_argument("--single", action="store_true", help="Run a single cycle and exit")
     parser.add_argument("--cycles", type=int, default=3, help="Cycles to run")
     parser.add_argument("--sleep", type=int, default=20, help="Sleep between cycles")
+    parser.add_argument("--push", action="store_true", help="Allow git commit/push (default: off)")
     args = parser.parse_args()
 
     swarm = SupremeGLMSwarm()
