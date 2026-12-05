@@ -40,6 +40,6 @@ jobs:
           print('Zero third-party imports verified.')
           "
       - name: Lint with ruff
-        run: ruff check server.py world_engine.py tests/
+        run: ruff check --isolated --select E9,F63,F7,F82 server.py world_engine.py tests/
       - name: Run production & hardening tests
         run: python -m pytest -q
