@@ -5,13 +5,14 @@
 !*.env.example
 
 # Databases & Large Simulation State
+data/
 *.sqlite
 *.sqlite*
 *.db
 *.db-journal
 
 # External Vendor Clones (1.2GB+) & Ephemeral Sandbox
-vendor/
+/vendor/
 temp_storage/
 sandbox/
 

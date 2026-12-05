@@ -64,7 +64,10 @@ except ModuleNotFoundError:
     from urban_fauna_and_parks_engine import UrbanFaunaAndParksEngine
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ALPURIS_DB_PATH", os.path.join(PROJECT_ROOT, "world_memory.sqlite"))
+DATA_DIR = os.environ.get("ALPURIS_DATA_DIR", os.path.join(PROJECT_ROOT, "data"))
+os.makedirs(DATA_DIR, exist_ok=True)
+DB_PATH = os.environ.get("ALPURIS_DB_PATH", os.path.join(DATA_DIR, "world_memory.sqlite"))
+_COMPUTER_USE_LOGGED_DISABLED = False
 WORKSPACE_DIR = os.environ.get("ALPURIS_WORKSPACE_DIR", os.path.join(PROJECT_ROOT, "workspace"))
 
 # Detailed Bengaluru Spatial Sectors with Real GPS Coordinates
@@ -164,7 +167,7 @@ WEATHER_STATES = [
 
 class MetropolisEventBus:
     """
-    Unified Publish/Subscribe Event Bus for emergent city events across all 16 sectors.
+    Unified Publish/Subscribe Event Bus for emergent city events across all 23 sectors.
     Decouples real-time civic events, macro triggers, economic shocks, and citizen reactions.
     """
     def __init__(self, max_history: int = 250):
@@ -939,18 +942,24 @@ class LivingWorld:
                 bounty = round(random.uniform(800, 3000), 0)
                 p.earn_inr(bounty, f"Completed sprint milestone at {p.location}")
 
-        # Computer skills execution
+        # Computer skills execution (disabled by default; opt-in via ENABLE_COMPUTER_USE=true)
+        global _COMPUTER_USE_LOGGED_DISABLED
         lower_d = action_desc.lower()
-        if "browser" in lower_d or "read" in lower_d:
-            with self.x11_lock:
-                self.computer.launch_browser("https://news.ycombinator.com")
-            action_desc = f"{action_desc} [Firefox Active]"
-        elif "server" in lower_d or "uptime" in lower_d:
-            res = self.computer.execute_bash("uptime")
-            action_desc = f"{action_desc} [{res[1].strip()[:24]}]"
-        elif "process" in lower_d or "security" in lower_d:
-            res = self.computer.execute_bash("ps aux | wc -l")
-            action_desc = f"{action_desc} [{res[1].strip()} procs checked]"
+        computer_use_enabled = os.environ.get("ENABLE_COMPUTER_USE", "").strip().lower() in ("1", "true", "yes")
+        if computer_use_enabled:
+            if "browser" in lower_d or "read" in lower_d:
+                with self.x11_lock:
+                    self.computer.launch_browser("https://news.ycombinator.com")
+                action_desc = f"{action_desc} [Firefox Active]"
+            elif "server" in lower_d or "uptime" in lower_d:
+                res = self.computer.execute_bash("uptime")
+                action_desc = f"{action_desc} [{res[1].strip()[:24]}]"
+            elif "process" in lower_d or "security" in lower_d:
+                res = self.computer.execute_bash("ps aux | wc -l")
+                action_desc = f"{action_desc} [{res[1].strip()} procs checked]"
+        elif ("browser" in lower_d or "read" in lower_d or "server" in lower_d or "uptime" in lower_d or "process" in lower_d or "security" in lower_d) and not _COMPUTER_USE_LOGGED_DISABLED:
+            _COMPUTER_USE_LOGGED_DISABLED = True
+            print("ℹ️ [Bengaluru OS] Computer-use Docker execution disabled (set ENABLE_COMPUTER_USE=true to enable).")
 
         p.log_computer_action(action_desc)
         p.perceive(f"Executed at {p.location}: {action_desc}", stress_impact=-0.02)
@@ -1271,9 +1280,10 @@ class LivingWorld:
         # 5. Civic Voting on City Bills
         self._conduct_civic_voting()
 
-        # 6. Capture Virtual Actuator Desktop
-        with self.x11_lock:
-            self.computer.capture_screenshot(os.path.join(PROJECT_ROOT, "static", "live_screen.png"))
+        # 6. Capture Virtual Actuator Desktop (only when ENABLE_COMPUTER_USE is enabled)
+        if os.environ.get("ENABLE_COMPUTER_USE", "").strip().lower() in ("1", "true", "yes"):
+            with self.x11_lock:
+                self.computer.capture_screenshot(os.path.join(PROJECT_ROOT, "static", "live_screen.png"))
 
         # 7. Step Real-World Macro-GDP & Economic Accounting Engine (GDP = C + I + G + NX)
         macro_econ = self.life_economy.step_macro_economy(self.personas, self.tick_count)

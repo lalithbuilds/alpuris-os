@@ -1,16 +1,24 @@
-# Contributing to Bengaluru Living Agent Metropolis OS
+# Contributing to ALPURIS OS
 
-Thank you for your interest in contributing to the Bengaluru Living Agent Metropolis OS!
+Thank you for contributing to ALPURIS OS! The core runtime is **zero-dependency pure Python 3.10+**.
 
-## Architectural Principles
-1. **Zero Bloat**: Favor standard library simplicity over unneeded third-party frameworks.
-2. **Deterministic Economics**: Any financial transaction must balance through `life_and_economy_engine.py`.
-3. **Security Gate**: Never commit credentials, `.env` files, or un-sanitized API responses.
-4. **Resiliency**: The 24/7 background runner must never crash on network timeouts or disconnected SSE clients.
+## Setup & Verification
 
-## Development Workflow
-1. Fork the repository and create a feature branch (`git checkout -b feat/your-feature`).
-2. Run the environment setup: `./scripts/setup.sh`.
-3. Ensure all tests pass: `./scripts/test.sh`.
-4. Commit your changes with conventional commit messages (`feat:`, `fix:`, `docs:`).
-5. Open a Pull Request against `main`.
+```bash
+git clone https://github.com/lalithbuilds/alpuris-os.git
+cd alpuris-os
+python3 -m pytest -q
+ruff check server.py world_engine.py tests/
+```
+
+## Rules for Contributors
+
+- **Zero required third-party imports** in core `.py` files (enforced by CI).
+- **Never commit runtime state** under `data/` or enable `ENABLE_COMPUTER_USE` by default.
+- **Never run `scripts/experimental/glm_*.py` in CI**.
+
+## Good First Issues
+
+1. Extract `/api/*` JSON handlers from `server.py` into a dedicated `routes.py` module.
+2. Implement a dedicated `GET /api/stocks` endpoint returning the BLR-TECH-30 index and stock list from `WORLD`.
+3. Add unit tests for `/api/citizen/profile` invalid/out-of-range citizen IDs.

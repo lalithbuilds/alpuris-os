@@ -169,10 +169,12 @@ class GLMAutonomousEngineer:
             return f"Error editing file {path}: {e}"
 
     def run_command(self, command: str) -> str:
+        import shlex
         try:
+            args = shlex.split(command) if isinstance(command, str) else list(command)
             res = subprocess.run(
-                command,
-                shell=True,
+                args,
+                shell=False,
                 cwd=self.repo_root,
                 capture_output=True,
                 text=True,
