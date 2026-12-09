@@ -1,0 +1,5 @@
+# media_engine.py stack (local .venv, Python 3.12)
+numpy
+scipy
+faster-whisper
+demucs
