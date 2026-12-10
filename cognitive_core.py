@@ -12,6 +12,8 @@ import time
 import math
 import json
 import re
+import shutil
+import subprocess
 import urllib.request
 import urllib.error
 import random
@@ -524,6 +526,12 @@ def query_hybrid_llm(
             if out and len(out) > 3:
                 return out
 
+    # Tier 7: OpenCode CLI bridge — human-interactive tasks only (agent session ~10s/call)
+    if task_type in ("creator", "governance"):
+        out = query_opencode_cli(messages[-1].get("content", "") if messages else "", timeout=30.0)
+        if out and len(out) > 3:
+            return out
+
     return offline_response(task_type)
 
 def offline_response(task_type: str) -> str:
@@ -535,6 +543,30 @@ def offline_response(task_type: str) -> str:
         return "Civic proposal ratified under municipal consensus."
     else:
         return "Verifying distributed telemetry and service mesh health"
+
+# Last-resort bridge to OpenCode CLI free models (opencode run spawns a full agent
+# session, ~10s/call) — for human-interactive tiers only, never the citizen hot path.
+# ponytail: parses last CLI output line; replace when OpenCode exposes a raw free API.
+OPENCODE_CLI_BRIDGE = os.environ.get("OPENCODE_CLI_BRIDGE", "1").lower() not in {"0", "false", "no"}
+OPENCODE_CLI_MODEL = os.environ.get("OPENCODE_CLI_MODEL", "opencode/iceman-free")
+OPENCODE_CLI_BIN = os.environ.get("OPENCODE_CLI_BIN") or shutil.which("opencode") or os.path.expanduser("~/.opencode/bin/opencode")
+
+def query_opencode_cli(prompt: str, timeout: float = 30.0) -> Optional[str]:
+    if not OPENCODE_CLI_BRIDGE or not prompt or not os.path.exists(OPENCODE_CLI_BIN):
+        return None
+    try:
+        proc = subprocess.run(
+            [OPENCODE_CLI_BIN, "run", "-m", OPENCODE_CLI_MODEL, prompt],
+            capture_output=True, text=True, timeout=timeout,
+            env={**os.environ, "NO_COLOR": "1"})
+        out = re.sub(r"\x1b\[[0-9;]*m", "", (proc.stdout or "").strip())
+        lines = [l.strip() for l in out.splitlines() if l.strip() and not l.strip().startswith(">")]
+        if lines:
+            print(f"[cognitive] OpenCode CLI bridge model={OPENCODE_CLI_MODEL} -> {len(lines[-1])} chars")
+            return lines[-1]
+    except Exception:
+        pass
+    return None
 
 @dataclass
 class MemoryNode:
