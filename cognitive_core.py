@@ -4,7 +4,7 @@ Enhanced with:
 1. Inter-Agent Natural Spoken Dialogue (converse.py)
 2. Social Relationship Graph & Mutual Affinity Tracking
 3. Circadian World Clock & Daily Phase Schedule
-4. Multi-Key OpenRouter + Apple Silicon M4 Qwen2.5:7B Hybrid Inference
+4. Multi-Key OpenRouter Multi-Model Free-Pool Hybrid Inference
 """
 
 import os
@@ -47,6 +47,13 @@ LUMINO_CONCURRENCY_MODEL = os.environ.get("LUMINO_CONCURRENCY_MODEL", "mimo-2-5"
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "")
 NVIDIA_URL = os.environ.get("NVIDIA_URL", "https://integrate.api.nvidia.com/v1/chat/completions")
 GOVERNANCE_MODEL = os.environ.get("GOVERNANCE_MODEL", "openai/gpt-oss-20b")
+# Fast, content-producing NIM model for the 100-citizen action/dialogue tiers
+NVIDIA_ACTION_MODEL = os.environ.get("NVIDIA_ACTION_MODEL", "nvidia/nemotron-3.5-bolt-e4b")
+# Key pool: comma-separated; rotates across citizens the same way as OPENROUTER_KEYS
+NVIDIA_KEYS = [k.strip() for k in os.environ.get("NVIDIA_KEYS", "").split(",") if k.strip()]
+if not NVIDIA_KEYS and NVIDIA_API_KEY:
+    NVIDIA_KEYS = [NVIDIA_API_KEY]
+NV_KEY_ROTATION_INDEX = 0
 
 OMNIROUTE_URL = os.environ.get("OMNIROUTE_URL", "http://localhost:20128/v1/chat/completions")
 OMNIROUTE_API_KEY = os.environ.get("OMNIROUTE_API_KEY", "")
@@ -57,10 +64,45 @@ if not OPENROUTER_KEYS and os.environ.get("OPENROUTER_API_KEY"):
     OPENROUTER_KEYS = [os.environ.get("OPENROUTER_API_KEY")]
 
 OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "liquid/lfm-2.5-2.6b:free")
-LOCAL_LLM_URL = os.environ.get("LOCAL_LLM_URL", "http://localhost:11434/v1/chat/completions")
-LOCAL_LLM_MODEL = os.environ.get("LOCAL_LLM_MODEL", "qwen2.5:7b")
+# Free-model pool: comma-separated ids in OPENROUTER_MODEL rotate round-robin so
+# one throttled/dead free model never stalls the tier (e.g. OPENROUTER_MODEL=a:free,b:free).
+OPENROUTER_MODELS = [m.strip() for m in OPENROUTER_MODEL.split(",") if m.strip()] or ["liquid/lfm-2.5-2.6b:free"]
+MODEL_ROTATION_INDEX = 0
+MODEL_FAILURES: Dict[str, int] = {}
+MODEL_COOLDOWNS: Dict[str, float] = {}
 
 KEY_ROTATION_INDEX = 0
+
+# Free-account :free models share a per-account DAILY cap (~50/day; 1000/day once the
+# account holds >= 10 credits). The governor spreads whatever budget exists evenly
+# across the day instead of burning it in the first minutes of a tick storm.
+OPENROUTER_DAILY_CAP_PER_KEY = int(os.environ.get("OPENROUTER_DAILY_CAP_PER_KEY", "48"))
+OPENROUTER_TIMEOUT_SEC = float(os.environ.get("OPENROUTER_TIMEOUT_SEC", "8.0"))
+_OR_KEY_USED: Dict[str, Tuple[str, int]] = {}  # key_hash -> (utc_date, calls_used)
+_OR_LAST_SUCCESS = 0.0
+
+def _openrouter_gate() -> float:
+    """Return the allowed per-call timeout, or 0.0 when OpenRouter must be skipped
+    (daily budget spent, or pacing interval not yet elapsed)."""
+    if not OPENROUTER_KEYS:
+        return 0.0
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    total_remaining = 0
+    for key in OPENROUTER_KEYS:
+        used_date, used = _OR_KEY_USED.get(key[:12], ("", 0))
+        if used_date != today:
+            used = 0
+        total_remaining += max(0, OPENROUTER_DAILY_CAP_PER_KEY - used)
+    if total_remaining <= 0:
+        return 0.0
+    secs_to_utc_midnight = 86400.0 - (time.time() % 86400.0)
+    pacing = max(1.0, secs_to_utc_midnight / total_remaining)
+    if time.time() - _OR_LAST_SUCCESS < pacing:
+        return 0.0
+    return OPENROUTER_TIMEOUT_SEC
+
+def _openrouter_note_key_exhausted(key: str):
+    _OR_KEY_USED[key[:12]] = (time.strftime("%Y-%m-%d", time.gmtime()), OPENROUTER_DAILY_CAP_PER_KEY)
 
 class WorldClock:
     def __init__(self, start_hour: int = 9, start_minute: int = 0):
@@ -151,7 +193,17 @@ def _note_provider_outcome(name: str, success: bool):
         fails = PROVIDER_FAILURES.get(name, 0) + 1
         PROVIDER_FAILURES[name] = fails
         if fails >= 2:
-            PROVIDER_COOLDOWNS[name] = time.time() + 30.0
+            # Escalating backoff: dead/broke providers (401/402/4xx) stop stealing
+            # the per-call timeout budget with repeated doomed round trips.
+            if fails < 4:
+                cooldown = 30.0
+            elif fails < 8:
+                cooldown = 120.0
+            elif fails < 16:
+                cooldown = 600.0
+            else:
+                cooldown = 1800.0
+            PROVIDER_COOLDOWNS[name] = time.time() + cooldown
 
 def query_krutrim_single(messages: List[Dict[str, str]], model: str = None, max_tokens: int = 150, timeout: float = 2.5) -> Optional[str]:
     if not KRUTRIM_API_KEY or not _check_provider_ready("krutrim"):
@@ -223,23 +275,30 @@ def query_lumino_single(messages: List[Dict[str, str]], model: str = None, max_t
         return None
 
 def query_nvidia_single(messages: List[Dict[str, str]], model: str = None, max_tokens: int = 150, timeout: float = 2.5) -> Optional[str]:
-    if not NVIDIA_API_KEY or not _check_provider_ready("nvidia"):
+    if not NVIDIA_KEYS or not _check_provider_ready("nvidia"):
         return None
+    global NV_KEY_ROTATION_INDEX
     target_model = model or GOVERNANCE_MODEL
-    headers = {"Authorization": f"Bearer {NVIDIA_API_KEY}", "Content-Type": "application/json"}
-    payload = {"model": target_model, "messages": messages, "max_tokens": max_tokens, "temperature": 0.7}
-    try:
-        req = urllib.request.Request(NVIDIA_URL, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            msg = data.get("choices", [{}])[0].get("message", {})
-            content = msg.get("content") or msg.get("reasoning_content") or ""
-            out = clean_llm_output(content)
-            _note_provider_outcome("nvidia", True)
-            return out
-    except Exception:
-        _note_provider_outcome("nvidia", False)
-        return None
+    # Rotate through the key pool; on failure/empty, retry with the next key
+    for _ in range(min(2, len(NVIDIA_KEYS))):
+        use_key = NVIDIA_KEYS[NV_KEY_ROTATION_INDEX % len(NVIDIA_KEYS)]
+        NV_KEY_ROTATION_INDEX = (NV_KEY_ROTATION_INDEX + 1) % len(NVIDIA_KEYS)
+        headers = {"Authorization": f"Bearer {use_key}", "Content-Type": "application/json"}
+        payload = {"model": target_model, "messages": messages, "max_tokens": max_tokens, "temperature": 0.7}
+        try:
+            req = urllib.request.Request(NVIDIA_URL, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                msg = data.get("choices", [{}])[0].get("message", {})
+                content = msg.get("content") or msg.get("reasoning_content") or ""
+                out = clean_llm_output(content)
+                _note_provider_outcome("nvidia", True)
+                if out and len(out) > 3:
+                    print(f"[cognitive] NVIDIA LLM model={target_model} -> {len(out)} chars")
+                    return out
+        except Exception:
+            _note_provider_outcome("nvidia", False)
+    return None
 
 def query_omniroute_single(messages: List[Dict[str, str]], model: str = None, max_tokens: int = 150, timeout: float = 2.0) -> Optional[str]:
     if not OMNIROUTE_API_KEY or not _check_provider_ready("omniroute"):
@@ -266,7 +325,21 @@ def query_omniroute_single(messages: List[Dict[str, str]], model: str = None, ma
 def query_openrouter_single(key: str, messages: List[Dict[str, str]], model: str = None, max_tokens: int = 150, timeout: float = 2.5) -> Optional[str]:
     if not _check_provider_ready("openrouter"):
         return None
-    target_model = model or OPENROUTER_MODEL
+    global MODEL_ROTATION_INDEX, _OR_LAST_SUCCESS
+    budget_timeout = _openrouter_gate()
+    if budget_timeout <= 0.0:
+        return None
+    timeout = max(timeout, budget_timeout)
+    target_model = model
+    if target_model is None:
+        for _ in range(len(OPENROUTER_MODELS)):
+            candidate = OPENROUTER_MODELS[MODEL_ROTATION_INDEX % len(OPENROUTER_MODELS)]
+            if time.time() >= MODEL_COOLDOWNS.get(candidate, 0.0):
+                target_model = candidate
+                break
+            MODEL_ROTATION_INDEX = (MODEL_ROTATION_INDEX + 1) % len(OPENROUTER_MODELS)
+        if target_model is None:
+            return None
     url = "https://openrouter.ai/api/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {key}",
@@ -285,34 +358,45 @@ def query_openrouter_single(key: str, messages: List[Dict[str, str]], model: str
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             res = json.loads(resp.read().decode("utf-8"))
-            raw = res.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+            msg = res.get("choices", [{}])[0].get("message", {})
+            raw = (msg.get("content") or msg.get("reasoning_content") or msg.get("reasoning") or "").strip()
             out = clean_llm_output(raw)
             _note_provider_outcome("openrouter", True)
+            MODEL_FAILURES[target_model] = 0
+            MODEL_ROTATION_INDEX = (MODEL_ROTATION_INDEX + 1) % len(OPENROUTER_MODELS)
+            today = time.strftime("%Y-%m-%d", time.gmtime())
+            used_date, used = _OR_KEY_USED.get(key[:12], ("", 0))
+            if used_date != today:
+                used = 0
+            _OR_KEY_USED[key[:12]] = (today, used + 1)
+            _OR_LAST_SUCCESS = time.time()
+            print(f"[cognitive] OpenRouter LLM via key#{(OPENROUTER_KEYS.index(key) + 1) if key in OPENROUTER_KEYS else '?'} "
+                  f"model={target_model} -> {len(out)} chars (key budget left today: {max(0, OPENROUTER_DAILY_CAP_PER_KEY - used - 1)})")
             return out
+    except urllib.error.HTTPError as e:
+        _note_provider_outcome("openrouter", False)
+        body = ""
+        try:
+            body = e.read().decode("utf-8", errors="ignore")[:400]
+        except Exception:
+            pass
+        if e.code == 429 and "free-models-per-day" in body:
+            _openrouter_note_key_exhausted(key)
+            print("[cognitive] OpenRouter key daily free-model budget exhausted; governor skips it until UTC midnight")
+            return None
+        MODEL_FAILURES[target_model] = MODEL_FAILURES.get(target_model, 0) + 1
+        if MODEL_FAILURES[target_model] >= 2:
+            MODEL_COOLDOWNS[target_model] = time.time() + 600.0
+            MODEL_FAILURES[target_model] = 0
+        MODEL_ROTATION_INDEX = (MODEL_ROTATION_INDEX + 1) % len(OPENROUTER_MODELS)
+        return None
     except Exception:
         _note_provider_outcome("openrouter", False)
-        return None
-
-def query_local_m4_llm(messages: List[Dict[str, str]], max_tokens: int = 150, timeout: float = 2.0) -> Optional[str]:
-    if not _check_provider_ready("local_m4"):
-        return None
-    payload = {
-        "model": LOCAL_LLM_MODEL,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": 0.7
-    }
-    try:
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(LOCAL_LLM_URL, data=data, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            res = json.loads(resp.read().decode("utf-8"))
-            raw = res.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-            out = clean_llm_output(raw)
-            _note_provider_outcome("local_m4", True)
-            return out
-    except Exception:
-        _note_provider_outcome("local_m4", False)
+        MODEL_FAILURES[target_model] = MODEL_FAILURES.get(target_model, 0) + 1
+        if MODEL_FAILURES[target_model] >= 2:
+            MODEL_COOLDOWNS[target_model] = time.time() + 600.0
+            MODEL_FAILURES[target_model] = 0
+        MODEL_ROTATION_INDEX = (MODEL_ROTATION_INDEX + 1) % len(OPENROUTER_MODELS)
         return None
 
 # Global In-Memory Semantic / Hash Response Cache (LRU + TTL)
@@ -374,6 +458,10 @@ def query_hybrid_llm(
             out = query_lumino_single(messages, model=LUMINO_CONCURRENCY_MODEL, max_tokens=max_tokens, timeout=_rem_timeout())
             if out and len(out) > 3:
                 return out
+        if not _budget_exhausted():
+            out = query_nvidia_single(messages, model=NVIDIA_ACTION_MODEL, max_tokens=max_tokens, timeout=_rem_timeout())
+            if out and len(out) > 3:
+                return out
 
     # Tier 2: World Architect / Deep Thinking / System 2 Planning -> Krutrim gpt-oss-120b
     elif task_type in ("world_thought", "architect", "thinking"):
@@ -415,6 +503,10 @@ def query_hybrid_llm(
             out = query_sarvam_single(messages, model=CITIZEN_DIALOGUE_MODEL, max_tokens=max_tokens, timeout=_rem_timeout())
             if out and len(out) > 3:
                 return out
+        if not _budget_exhausted():
+            out = query_nvidia_single(messages, model=NVIDIA_ACTION_MODEL, max_tokens=max_tokens, timeout=_rem_timeout())
+            if out and len(out) > 3:
+                return out
 
     # Tier 5: OmniRoute Gateway
     if not _budget_exhausted():
@@ -422,20 +514,15 @@ def query_hybrid_llm(
         if omni_out and len(omni_out) > 3:
             return omni_out
 
-    # Tier 6: OpenRouter multi-key rotation
+    # Tier 6: OpenRouter multi-key rotation (governor-paced; try both keys)
     global KEY_ROTATION_INDEX
     if OPENROUTER_KEYS and not _budget_exhausted():
-        key = OPENROUTER_KEYS[(KEY_ROTATION_INDEX + persona_seed) % len(OPENROUTER_KEYS)]
-        KEY_ROTATION_INDEX = (KEY_ROTATION_INDEX + 1) % len(OPENROUTER_KEYS)
-        out = query_openrouter_single(key, messages, max_tokens=max_tokens, timeout=_rem_timeout())
-        if out and len(out) > 3:
-            return out
-
-    # Tier 7: Apple Silicon M4 Local Model
-    if not _budget_exhausted():
-        local_out = query_local_m4_llm(messages, max_tokens=max_tokens, timeout=_rem_timeout())
-        if local_out and len(local_out) > 3:
-            return local_out
+        for _ in range(min(2, len(OPENROUTER_KEYS))):
+            key = OPENROUTER_KEYS[(KEY_ROTATION_INDEX + persona_seed) % len(OPENROUTER_KEYS)]
+            KEY_ROTATION_INDEX = (KEY_ROTATION_INDEX + 1) % len(OPENROUTER_KEYS)
+            out = query_openrouter_single(key, messages, max_tokens=max_tokens, timeout=_rem_timeout())
+            if out and len(out) > 3:
+                return out
 
     return offline_response(task_type)
 
