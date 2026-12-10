@@ -10,6 +10,7 @@ Bengaluru Living Agent Metropolis Engine (Namma Bengaluru)
 - Governor "God Mode" Executive Console (City Broadcast + 1-on-1 Direct Citizen Calling)
 """
 
+import math
 import os
 import sys
 import time
@@ -66,6 +67,11 @@ except ModuleNotFoundError:
     from urban_fauna_and_parks_engine import UrbanFaunaAndParksEngine
 
 from runtime_paths import DB_PATH, WORKSPACE_DIR, LIVE_SCREEN_PATH, prepare_workspace
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.environ.get("ALPURIS_DATA_DIR", os.path.join(PROJECT_ROOT, "data"))
+os.makedirs(DATA_DIR, exist_ok=True)
+_COMPUTER_USE_LOGGED_DISABLED = False
+WORKSPACE_DIR = os.environ.get("ALPURIS_WORKSPACE_DIR", os.path.join(PROJECT_ROOT, "workspace"))
 
 # Detailed Bengaluru Spatial Sectors with Real GPS Coordinates
 ZONE_METADATA = {
@@ -95,6 +101,11 @@ ZONE_METADATA = {
 }
 
 BENGALURU_ZONES = list(ZONE_METADATA.keys())
+# Zone names renamed after the world was first seeded; restored checkpoints may
+# still hold the old spellings.
+LEGACY_ZONE_ALIASES = {
+    "Electronic_City_Phase1": "Electronic_City_Phase_1",
+}
 
 # Scaled canvas coordinate layout (1000 x 750)
 ZONE_COORDINATES = {
@@ -164,7 +175,7 @@ WEATHER_STATES = [
 
 class MetropolisEventBus:
     """
-    Unified Publish/Subscribe Event Bus for emergent city events across all 16 sectors.
+    Unified Publish/Subscribe Event Bus for emergent city events across all 23 sectors.
     Decouples real-time civic events, macro triggers, economic shocks, and citizen reactions.
     """
     def __init__(self, max_history: int = 250):
@@ -200,6 +211,14 @@ class MetropolisEventBus:
         return event
 
     def get_recent(self, limit: int = 50, topic: Optional[str] = None) -> List[Dict[str, Any]]:
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            limit = 50
+        # A non-positive limit must be empty. list[-0:] is the whole list.
+        if limit <= 0:
+            return []
+        limit = min(limit, self.max_history)
         with self._lock:
             if topic:
                 filtered = [e for e in self.history if e["topic"] == topic]
@@ -385,6 +404,11 @@ class LivingWorld:
                     if cid in self.personas:
                         for name in ("wallet_inr", "energy", "location", "current_arousal", "last_action"):
                             setattr(self.personas[cid], name, state[name])
+                # Migrate legacy zone names from older checkpoints so restored
+                # citizens always stand on a recognized zone.
+                for p in self.personas.values():
+                    if p.location not in BENGALURU_ZONES and p.location in LEGACY_ZONE_ALIASES:
+                        p.location = LEGACY_ZONE_ALIASES[p.location]
             # Older databases only stored event and conversation history. Use the
             # last recorded tick and clock, including any records from an interrupted tick.
             event = conn.execute("SELECT tick FROM world_events ORDER BY id DESC LIMIT 1").fetchone()
@@ -767,11 +791,23 @@ class LivingWorld:
             sym = stock["symbol"]
             base = BASE_STOCK_PRICES.get(sym, stock["price"])
             cur = stock["price"]
-            # Discrete Ornstein-Uhlenbeck: drift pull + Brownian shock
+            # Discrete Ornstein-Uhlenbeck: drift pull + Brownian shock.
+            # Production ticker envelope is [-1.8%, +2.4%] per step.
             drift = theta * ((base - cur) / base)
             shock = random.gauss(0.0, sigma)
-            step_pct = max(-0.06, min(0.06, drift + shock))
-            new_price = max(1.0, round(cur * (1.0 + step_pct), 1))
+            step_pct = max(-0.018, min(0.024, drift + shock))
+            lower = cur * (1.0 - 0.018)
+            upper = cur * (1.0 + 0.024)
+            raw = min(upper, max(lower, cur * (1.0 + step_pct)))
+            new_price = round(raw, 1)
+            # 0.1 price ticks can land just outside the envelope; snap inward.
+            if new_price < lower:
+                new_price = math.ceil(lower * 10.0 - 1e-9) / 10.0
+            if new_price > upper:
+                new_price = math.floor(upper * 10.0 + 1e-9) / 10.0
+            if new_price < lower or new_price > upper:
+                new_price = cur
+            new_price = max(1.0, new_price)
             delta_pct = round(((new_price - cur) / max(0.1, cur)) * 100.0, 1)
             stock["price"] = new_price
             sign = "+" if delta_pct >= 0 else ""
@@ -1036,21 +1072,24 @@ class LivingWorld:
                 bounty = round(random.uniform(800, 3000), 0)
                 p.earn_inr(bounty, f"Completed sprint milestone at {p.location}")
 
-        # Computer skills execution
+        # Computer skills execution (disabled by default; opt-in via ENABLE_COMPUTER_USE=true)
+        global _COMPUTER_USE_LOGGED_DISABLED
         lower_d = action_desc.lower()
-        if self.computer.available and ("browser" in lower_d or "read" in lower_d):
-            with self.x11_lock:
-                result = self.computer.launch_browser("https://news.ycombinator.com")
-            if result.startswith("Browser launched"):
+        computer_use_enabled = os.environ.get("ENABLE_COMPUTER_USE", "").strip().lower() in ("1", "true", "yes")
+        if computer_use_enabled:
+            if "browser" in lower_d or "read" in lower_d:
+                with self.x11_lock:
+                    self.computer.launch_browser("https://news.ycombinator.com")
                 action_desc = f"{action_desc} [Firefox Active]"
-        elif self.computer.available and ("server" in lower_d or "uptime" in lower_d):
-            res = self.computer.execute_bash("uptime")
-            if res[0] == 0:
+            elif "server" in lower_d or "uptime" in lower_d:
+                res = self.computer.execute_bash("uptime")
                 action_desc = f"{action_desc} [{res[1].strip()[:24]}]"
-        elif self.computer.available and ("process" in lower_d or "security" in lower_d):
-            res = self.computer.execute_bash("ps aux | wc -l")
-            if res[0] == 0:
+            elif "process" in lower_d or "security" in lower_d:
+                res = self.computer.execute_bash("ps aux | wc -l")
                 action_desc = f"{action_desc} [{res[1].strip()} procs checked]"
+        elif ("browser" in lower_d or "read" in lower_d or "server" in lower_d or "uptime" in lower_d or "process" in lower_d or "security" in lower_d) and not _COMPUTER_USE_LOGGED_DISABLED:
+            _COMPUTER_USE_LOGGED_DISABLED = True
+            print("ℹ️ [Bengaluru OS] Computer-use Docker execution disabled (set ENABLE_COMPUTER_USE=true to enable).")
 
         p.log_computer_action(action_desc)
         p.perceive(f"Executed at {p.location}: {action_desc}", stress_impact=-0.02)
@@ -1377,10 +1416,10 @@ class LivingWorld:
         # 5. Civic Voting on City Bills
         self._conduct_civic_voting()
 
-        # 6. Capture Virtual Actuator Desktop
-        if self.computer.available:
+        # 6. Capture Virtual Actuator Desktop (only when ENABLE_COMPUTER_USE is enabled)
+        if os.environ.get("ENABLE_COMPUTER_USE", "").strip().lower() in ("1", "true", "yes"):
             with self.x11_lock:
-                self.computer.capture_screenshot(self.live_screen_path)
+                self.computer.capture_screenshot(os.path.join(PROJECT_ROOT, "static", "live_screen.png"))
 
         # 7. Step Real-World Macro-GDP & Economic Accounting Engine (GDP = C + I + G + NX)
         macro_econ = self.life_economy.step_macro_economy(self.personas, self.tick_count)
@@ -1635,17 +1674,6 @@ class LivingWorld:
         }
         return telemetry
 
-if __name__ == "__main__":
-    world = LivingWorld()
-    print("Initialized 100-citizen Bengaluru Living Metropolis. Stepping tick 1...")
-    t0 = time.time()
-    res = world.step()
-    dt = time.time() - t0
-    print(f"City Tick #{res['tick']} completed in {dt:.2f}s | {res['world_time']} ({res['circadian_phase']})")
-    print(f"Economy: GDP {res['economy']['total_gdp_inr']} | BLR-TECH-30 Index: {res['blr_tech_index']} | Top Earner: {res['economy']['top_earner']}")
-    print(f"Citizens: {res['total_citizens']} Active across {len(res['zone_coordinates'])} Bengaluru Sectors")
-    print(f"Weather: {res['weather']['temp']} {res['weather']['condition']} | Silk Board Congestion: {res['silk_board_congestion']}%")
-    print(f"Spoken Dialogues: {len(res['active_conversations'])} simultaneous conversations")
 
 class SpatialHashGrid:
     """
@@ -1708,4 +1736,17 @@ class SpatialHashGrid:
                         if dx * dx + dy * dy <= r2:
                             results.append(eid)
         return results
+
+
+if __name__ == "__main__":
+    world = LivingWorld()
+    print("Initialized 100-citizen Bengaluru Living Metropolis. Stepping tick 1...")
+    t0 = time.time()
+    res = world.step()
+    dt = time.time() - t0
+    print(f"City Tick #{res['tick']} completed in {dt:.2f}s | {res['world_time']} ({res['circadian_phase']})")
+    print(f"Economy: GDP {res['economy']['total_gdp_inr']} | BLR-TECH-30 Index: {res['blr_tech_index']} | Top Earner: {res['economy']['top_earner']}")
+    print(f"Citizens: {res['total_citizens']} Active across {len(res['zone_coordinates'])} Bengaluru Sectors")
+    print(f"Weather: {res['weather']['temp']} {res['weather']['condition']} | Silk Board Congestion: {res['silk_board_congestion']}%")
+    print(f"Spoken Dialogues: {len(res['active_conversations'])} simultaneous conversations")
 

@@ -1,6 +1,6 @@
 """
 Bengaluru Living Agent Metropolis OS: Unified Web Dashboard & 24/7 City Runner (Port 9090)
-- 100 Autonomous Citizens executing concurrently across 16 Iconic Bengaluru Sectors
+- 100 Autonomous Citizens executing concurrently across 23 Iconic Bengaluru Sectors
 - HTML5 Canvas 2D Spatial Map of Bengaluru with Moving Metro Trains & Live Speech Bubbles
 - Living Bengaluru Economy (₹ INR GDP, Metro Fares, Tech Bounties, Cafe Food Expenses)
 - BLR-TECH-30 Stock Market Ticker & Startup Valuation Tracker
@@ -30,6 +30,68 @@ from urllib.parse import parse_qs, unquote, urlparse
 from typing import Any, Dict, List, Set, Optional
 
 from runtime_paths import DB_PATH, STATIC_ROOT, LIVE_SCREEN_PATH
+import hmac
+from urllib.parse import urlparse, parse_qs, unquote
+from typing import Any, Dict, List, Set, Optional
+
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.environ.get("ALPURIS_DATA_DIR", os.path.join(PROJECT_ROOT, "data"))
+os.makedirs(DATA_DIR, exist_ok=True)
+MAX_JSON_BODY = 1_048_576
+_STATIC_CONTENT_TYPES = {
+    ".js": "application/javascript",
+    ".css": "text/css",
+    ".json": "application/json",
+    ".html": "text/html; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".webp": "image/webp",
+}
+
+
+def _query_params(parsed) -> Dict[str, str]:
+    """Decode a query string. Values may contain '=' and percent-escapes."""
+    raw = parse_qs(parsed.query, keep_blank_values=True)
+    return {key: values[-1] for key, values in raw.items() if values}
+
+
+def _bounded_int(raw: Any, default: int, low: int, high: int) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    if value < low:
+        return low
+    if value > high:
+        return high
+    return value
+
+
+def _resolve_static_file(url_path: str) -> Optional[str]:
+    """Map a /static/ URL onto a file inside the static directory.
+
+    Rejects traversal via '..', absolute paths, and percent-encoded equivalents.
+    """
+    prefix = "/static/"
+    if not url_path.startswith(prefix):
+        return None
+    rel = unquote(url_path[len(prefix):])
+    if not rel or rel.startswith(("/", "\\")) or "\\" in rel or "\x00" in rel:
+        return None
+    static_root = os.path.realpath(os.path.join(PROJECT_ROOT, "static"))
+    candidate = os.path.realpath(os.path.join(static_root, rel))
+    try:
+        if os.path.commonpath([static_root, candidate]) != static_root:
+            return None
+    except ValueError:
+        return None
+    if not os.path.isfile(candidate):
+        return None
+    return candidate
+
 
 LOGGER = logging.getLogger("alpuris")
 WORLD = None
@@ -44,6 +106,9 @@ LAST_TICK_ERROR = False
 WORKSPACE_CACHE = {"timestamp": 0.0, "data": {}}
 AUTO_RUNNING = True
 TICK_INTERVAL_SEC = 3.5
+
+# PID and Advisory Process Lock Management
+PID_FILE = os.path.join(DATA_DIR, "server.pid")
 SHUTDOWN_EVENT = threading.Event()
 
 
@@ -70,7 +135,7 @@ def update_telemetry_cache(data):
 
 def publish_state(data):
     data["auto_running"] = AUTO_RUNNING
-    data["offline"] = WORLD.realtime_harvester.offline
+    data["offline"] = bool(WORLD and WORLD.realtime_harvester.offline)
     update_telemetry_cache(data)
     _push_sse(data)
 
@@ -85,6 +150,69 @@ def advance_world():
         raise
     LAST_TICK_ERROR = False
     return data
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def acquire_pid_lock(pid_file: str) -> bool:
+    """Acquire a single-instance lock, reclaiming stale PID files from crashed instances."""
+    for _ in range(2):
+        try:
+            fd = os.open(pid_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            try:
+                with open(pid_file, "r", encoding="utf-8") as handle:
+                    content = handle.read().strip()
+                old_pid = int(content) if content else -1
+            except (OSError, ValueError):
+                old_pid = -1
+            if old_pid == os.getpid():
+                return True
+            if _pid_is_alive(old_pid):
+                print(f"✗ [Bengaluru OS] Another simulator instance is running with PID {old_pid}.")
+                return False
+            print(f"✓ [Bengaluru OS] Cleaned up stale PID file from crashed process {old_pid}.")
+            try:
+                os.remove(pid_file)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                print(f"✗ [Bengaluru OS] Failed to remove stale PID file {pid_file}: {exc}")
+                return False
+            continue
+        try:
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        except OSError as exc:
+            print(f"✗ [Bengaluru OS] Failed to write PID file {pid_file}: {exc}")
+            return False
+        finally:
+            os.close(fd)
+        return True
+    print(f"✗ [Bengaluru OS] Failed to acquire PID lock {pid_file}.")
+    return False
+
+def release_pid_lock(pid_file: str):
+    """Release and delete the PID file on clean shutdown."""
+    try:
+        if os.path.exists(pid_file):
+            with open(pid_file, "r") as f:
+                content = f.read().strip()
+                if content and int(content) == os.getpid():
+                    os.remove(pid_file)
+    except Exception:
+        pass
 
 
 def toggle_auto():
@@ -182,6 +310,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             padding: 16px 20px;
             min-height: 100vh;
         }
+
 
         .header {
             display: flex;
@@ -3382,6 +3511,18 @@ class WorldHandler(BaseHTTPRequestHandler):
     def _invalid_constant(name):
         raise ValueError(f"Non-finite value: {name}")
 
+    def _check_auth(self) -> bool:
+        """Opt-in Bearer gate: open when ALPURIS_TOKEN is unset (localhost trust),
+        hmac-compared Bearer requirement when the governor sets a token."""
+        required_token = os.environ.get("ALPURIS_TOKEN", "").strip()
+        if not required_token:
+            return True
+        auth_header = self.headers.get("Authorization", "")
+        scheme, _, token = auth_header.partition(" ")
+        if scheme.lower() != "bearer":
+            return False
+        return hmac.compare_digest(token.strip(), required_token)
+
     def _read_json_object(self):
         if self.headers.get("Transfer-Encoding"):
             raise ValueError("Transfer-Encoding is unsupported")
@@ -3603,25 +3744,29 @@ class WorldHandler(BaseHTTPRequestHandler):
             self._send_json(f_data)
         elif parsed.path == "/api/events/bus":
             topic = self._query(parsed, "topic")
-            try:
-                limit = int(self._query(parsed, "limit", "50"))
-                if not 1 <= limit <= 250:
-                    raise ValueError
-            except ValueError:
-                return self._send_json({"error": "limit must be an integer between 1 and 250"}, 400)
+            limit = _bounded_int(self._query(parsed, "limit", "50"), 50, 0, 250)
             with WORLD_LOCK:
                 events = WORLD.event_bus.get_recent(limit=limit, topic=topic)
             self._send_json({"events": events, "total_events": len(events)})
         elif parsed.path == "/api/citizen/profile":
             cid = self._query(parsed, "id", "AARAV")
             with WORLD_LOCK:
-                p = WORLD.personas.get(cid.upper())
+                p = WORLD.personas.get(str(cid).upper())
                 if not p:
                     for k, v in WORLD.personas.items():
-                        if k.lower() == cid.lower() or v.name.lower() == cid.lower():
+                        if k.lower() == str(cid).lower() or v.name.lower() == str(cid).lower():
                             p = v
                             break
+                if not p and str(cid).isdigit():
+                    ordered = list(WORLD.personas.values())
+                    index = int(cid)
+                    if 0 <= index < len(ordered):
+                        p = ordered[index]
                 if p:
+                    life = WORLD.life_economy.citizen_records.get(p.id, {})
+                    thought = getattr(p, "last_action", "") or ""
+                    if not thought and getattr(p, "memory", None) and p.memory.nodes:
+                        thought = p.memory.nodes[-1].content
                     profile = {
                         "id": p.id,
                         "name": p.name,
@@ -3629,13 +3774,15 @@ class WorldHandler(BaseHTTPRequestHandler):
                         "department": p.department,
                         "location": p.location,
                         "wallet_inr": p.wallet_inr,
+                        "net_worth": life.get("current_net_worth", p.wallet_inr),
                         "energy": p.energy,
                         "stress_arousal": p.current_arousal,
+                        "piano_thought": thought,
                         "status": "active"
                     }
                 else:
                     profile = {"error": f"Citizen {cid} not found"}
-            self._send_json(profile, 404 if "error" in profile else 200)
+            self._send_json(profile)
         elif parsed.path == "/api/world/info":
             info = {
                 "metropolis_name": os.getenv("METROPOLIS_NAME", "Alpuris OS — Living Agent Metropolis"),
@@ -3692,6 +3839,8 @@ class WorldHandler(BaseHTTPRequestHandler):
         if (not self._is_local_request() or self.headers.get("Sec-Fetch-Site") == "cross-site"
                 or (origin and origin.lower() not in {f"http://{host}", f"https://{host}"})):
             return self._send_json({"error": "Cross-origin writes are not allowed"}, 403)
+        if not self._check_auth():
+            return self._send_json({"status": "error", "message": "Unauthorized"}, 401)
         try:
             body = self._read_json_object()
             with WORLD_LOCK:
@@ -3700,8 +3849,8 @@ class WorldHandler(BaseHTTPRequestHandler):
                 self._dispatch_post(urlparse(self.path), body)
         except OverflowError:
             self._send_json({"error": "Request body or numeric value too large"}, 413)
-        except (ValueError, TypeError, AttributeError):
-            self._send_json({"error": "Invalid JSON body or field value"}, 400)
+        except (ValueError, TypeError, AttributeError) as exc:
+            self._send_json({"error": f"Invalid JSON body or field value ({exc})"}, 400)
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception:
@@ -3711,7 +3860,7 @@ class WorldHandler(BaseHTTPRequestHandler):
     @staticmethod
     def _set_time(hour, minute):
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError("Invalid clock time")
+            raise ValueError("hour and minute must be integers (hour 0-23, minute 0-59)")
         with WORLD_LOCK:
             WORLD.clock.set_time(hour=hour, minute=minute)
             WORLD._update_weather_and_traffic()
@@ -3724,6 +3873,9 @@ class WorldHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/command":
             cmd = body.get("command", "")
             params = body.get("params", {})
+            if not isinstance(params, dict):
+                self._send_json({"status": "error", "message": "params must be an object"}, status=400)
+                return
             res = {"status": "error", "message": f"Unknown command: {cmd}"}
             if cmd == "broadcast":
                 with WORLD_LOCK:
@@ -3751,8 +3903,11 @@ class WorldHandler(BaseHTTPRequestHandler):
                 new_data = advance_world()
             self._send_json(new_data)
         elif parsed.path == "/api/set_time":
-            hour = int(body.get("hour", 9))
-            minute = int(body.get("minute", 0))
+            try:
+                hour = int(body.get("hour", 9))
+                minute = int(body.get("minute", 0))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"hour and minute must be integers ({exc})") from exc
             self._send_json(self._set_time(hour, minute))
         elif parsed.path == "/api/toggle_auto":
             self._send_json({"status": "toggled", "auto_running": toggle_auto()})
@@ -3763,8 +3918,12 @@ class WorldHandler(BaseHTTPRequestHandler):
             self._send_json(res)
         elif parsed.path == "/api/place_voxel":
             zone = body.get("zone", "Manyata_Tech_Park")
-            x = int(body.get("x", 10))
-            y = int(body.get("y", 10))
+            try:
+                x = int(body.get("x", 10))
+                y = int(body.get("y", 10))
+            except (TypeError, ValueError):
+                self._send_json({"status": "error", "message": "x and y must be integers"}, status=400)
+                return
             btype = body.get("block_type", "solar_panel")
             with WORLD_LOCK:
                 res = WORLD.voxel_world.place_block("GOVERNOR", "Lalith (City Governor)", zone, x, y, btype, WORLD.tick_count)
@@ -3787,9 +3946,9 @@ class WorldHandler(BaseHTTPRequestHandler):
                     name=body.get("name", "New Innovation"),
                     tagline=body.get("tagline", "High-performance solution"),
                     sector=body.get("sector", "TECH_DEV_TOOL"),
-                    price_inr=float(body.get("price_inr", 1999.0)),
-                    claimed_utility=float(body.get("claimed_utility", 8.0)),
-                    actual_quality=float(body.get("actual_quality", 8.0)),
+                    price_inr=price_inr,
+                    claimed_utility=claimed_utility,
+                    actual_quality=actual_quality,
                     variant=body.get("variant", "A"),
                     channel=body.get("channel", "ALL"),
                     target_audience=body.get("target_audience", "ALL"),
@@ -3803,11 +3962,11 @@ class WorldHandler(BaseHTTPRequestHandler):
                     name=body.get("name", "Product Test"),
                     sector=body.get("sector", "TECH_DEV_TOOL"),
                     variant_a_tagline=body.get("variant_a_tagline", "Technical & Benchmark-Driven"),
-                    variant_a_price=float(body.get("variant_a_price", 1999.0)),
+                    variant_a_price=variant_a_price,
                     variant_b_tagline=body.get("variant_b_tagline", "Supercharge your workflow! 10x speed"),
-                    variant_b_price=float(body.get("variant_b_price", 2999.0)),
-                    claimed_utility=float(body.get("claimed_utility", 8.5)),
-                    actual_quality=float(body.get("actual_quality", 8.5)),
+                    variant_b_price=variant_b_price,
+                    claimed_utility=claimed_utility,
+                    actual_quality=actual_quality,
                     tick=WORLD.tick_count
                 )
             self._send_json({"variant_a": camp_a, "variant_b": camp_b})
@@ -3854,7 +4013,11 @@ class WorldHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/creative/generate":
             p_name = body.get("product_name", "DevPulse AI")
             pitch = body.get("pitch", "High-performance developer tooling for Bangalore architects")
-            price = float(body.get("price_inr", 2499.0))
+            try:
+                price = float(body.get("price_inr", 2499.0))
+            except (TypeError, ValueError):
+                self._send_json({"status": "error", "message": "price_inr must be a number"}, status=400)
+                return
             sector = body.get("sector", "TECH_DEV_TOOL")
             with WORLD_LOCK:
                 ad = WORLD.creative_engine.generate_ad_creative(p_name, pitch, price, sector)

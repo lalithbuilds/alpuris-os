@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+echo "⚡ [Test Suite] Running production regression tests..."
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 if [ -d ".venv" ]; then

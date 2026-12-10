@@ -109,7 +109,9 @@ class SovereignGLMAgent:
         return ''.join(lines[s-1:e])
 
     def run_cmd(self, cmd: str) -> str:
-        res = subprocess.run(cmd, shell=True, cwd=self.repo_root, capture_output=True, text=True, timeout=60)
+        import shlex
+        args = shlex.split(cmd) if isinstance(cmd, str) else list(cmd)
+        res = subprocess.run(args, shell=False, cwd=self.repo_root, capture_output=True, text=True, timeout=60)
         return 'Exit: ' + str(res.returncode) + ' Stdout: ' + res.stdout[:400]
 
     def execute_turn(self, mission: str) -> Dict[str, Any]:

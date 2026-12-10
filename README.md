@@ -1,151 +1,37 @@
-# 🌐 ALPURIS OS
-### The Sovereign Living Agent Metropolis Engine
-**Created & Architected by [Lalith Alpuri](https://github.com/lalithbuilds), also written Alpuri Lalith. [Canonical profile](https://lalithbuilds.github.io/about.html)**
+# ALPURIS OS
 
-[![Author: Lalith Alpuri](https://img.shields.io/badge/Author-Lalith%20Alpuri-blue.svg)](https://github.com/lalithbuilds)
-[![Creator: Lalith Alpuri](https://img.shields.io/badge/Creator-Lalith%20Alpuri-purple.svg)](https://github.com/lalithbuilds)
-[![LinkedIn: Lalith Alpuri](https://img.shields.io/badge/LinkedIn-Lalith%20Alpuri-0A66C2.svg?logo=linkedin&logoColor=white)](https://www.linkedin.com/in/lalith-alpuri/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](https://opensource.org/licenses/MIT)
-[![Python: 3.10+](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](https://www.python.org/)
-[![Tests: 35 Passed](https://img.shields.io/badge/Tests-35%20Passed%20(100%25)-brightgreen.svg)](tests/test_production_suite.py)
-[![WebGL: 60 FPS](https://img.shields.io/badge/WebGL-60%20FPS%20Locked-cyan.svg)](static/voxel_3d_engine.js)
-[![Procedural Audio: Zero--Asset](https://img.shields.io/badge/Web%20Audio-Procedural%20Synthesis-purple.svg)](static/voxel_3d_engine.js)
-[![Port: 9090](https://img.shields.io/badge/Port-9090%20Live-purple.svg)](http://localhost:9090)
+[![CI](https://github.com/lalithbuilds/alpuris-os/actions/workflows/ci.yml/badge.svg)](https://github.com/lalithbuilds/alpuris-os/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
+[![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20(stdlib%20only)-brightgreen.svg)](requirements.txt)
 
-> **ALPURIS OS** is an open-source operating system for sovereign living agent metropolises. It simulates 100 heterogeneous autonomous AI citizens with PIANO dual-speed cognition (reflexive System-1 & deliberate System-2), self-organizing across 23 dynamic sectors with a real-time stock market, civic governance assembly, streaming newsroom, procedural Web Audio soundscapes, and an interactive 3D WebGL voxel city.
+**ALPURIS OS is a zero-dependency pure-Python multi-agent city runtime simulating 100 autonomous citizens across 23 sectors with a vendored offline 3D WebGL voxel city, GDP economy, stock index, and SSE streaming—running fully offline with test-verified security defaults and zero telemetry.**
+
+Built and maintained by [Lalith Alpuri](https://github.com/lalithbuilds) ([profile](https://lalithbuilds.github.io/about.html)).
 
 ---
 
-## 📸 Visual Showcase & Spatial Reality
+## Why ALPURIS OS
+
+1. **Zero-dependency & fully offline**: Runs on pure Python standard library with zero required `pip` packages and vendored local Three.js / OrbitControls (`static/vendor/`). LLM providers and Docker computer-use (`ENABLE_COMPUTER_USE=true`) are optional and off by default.
+2. **Test-verified**: Every route, auth check, and simulation invariant is covered by automated tests in CI (see [CI workflow](.github/workflows/ci.yml)).
+3. **Local-first privacy**: Binds to `127.0.0.1:9090` by default, supports `ALPURIS_TOKEN` Bearer auth on all mutating `POST` routes, routes runtime artifacts to `data/`, and emits zero telemetry.
+
+---
+
+## Visual Showcase & Demo
 
 ![ALPURIS OS 3D Holographic Sector Beacons](docs/assets/bengaluru_glm_upgraded_graphics.png)
 
-*The real-time ALPURIS Cyber Cockpit with Autopolis telemetry cards, 3D Voxel skyline, dynamic lighting, moving metro trains, and live conversational feeds.*
-
-![ALPURIS OS Dynamic Monsoon Storm Lightning](docs/assets/bengaluru_flythrough_verified.png)
-
-*Dynamic monsoon storm lightning illumination burst over the tech corridors and urban water bodies.*
-
-![ALPURIS OS Architectural Inspection](docs/assets/bengaluru_ub_city_luxury_towers.png)
-
-*High-density architectural blocks featuring glowing window atlases, rooftop VIP helipads, and pulsating aviation obstruction beacons.*
+See [docs/demo.md](docs/demo.md) for additional screenshots and a one-line headless simulation demo command.
 
 ---
 
-## 🏛️ System Architecture
+## Quickstart (Verified)
 
-```
-+-----------------------------------------------------------------------------------+
-|                     ALPURIS OS — LIVING AGENT METROPOLIS ENGINE                   |
-|                        Created & Architected by Lalith Alpuri                     |
-+-----------------------------------------------------------------------------------+
-                                         |
-            +----------------------------+----------------------------+
-            |                                                         |
-+-----------------------+                                 +-----------------------+
-|   BROWSER COCKPIT     |                                 |   EXECUTIVE CONSOLE   |
-| - 3D Three.js Voxel   | <==== SSE Stream (/api/stream)  | - Governor Directives |
-| - Procedural Audio    | <==== Gzip State (/api/state)   | - Focus Group Testing |
-| - Citizen Dossier HUD | ===== Command API (/api/cmd) => | - Macro Emergency Ops |
-+-----------------------+                                 +-----------------------+
-            ^                                                         |
-            |                                                         v
-+-----------------------------------------------------------------------------------+
-|                         ALPURIS RUNTIME ENGINE                                    |
-|                                                                                   |
-|  +--------------------+  +--------------------+  +--------------------+           |
-|  |  Cognitive Core    |  |  Life & Economy    |  |  Civic Governance  |           |
-|  | (PIANO Dual-Speed) |  | (Wallet & Stocks)  |  | (Vidhana Soudha)   |           |
-|  +--------------------+  +--------------------+  +--------------------+           |
-|            |                        |                        |                    |
-|            +------------------------+------------------------+                    |
-|                                     |                                             |
-|                                     v                                             |
-|                   +-----------------------------------+                           |
-|                   |        NEXUS LOOM SUBSYSTEM       |                           |
-|                   | (ECS Spatial Hashing + Event Bus) |                           |
-|                   +-----------------------------------+                           |
-+-----------------------------------------------------------------------------------+
-```
+### 1. Run immediately (zero pip dependencies)
 
----
-
-## 🧠 The NEXUS LOOM Cognitive Subsystem
-
-The **NEXUS LOOM** (*"Where a thousand minds weave a city"*) is the autonomous cognitive foundation of ALPURIS OS:
-
-1. **PIANO Dual-Speed Cognition**:
-   - **System-1 Reflexive Tick (Fast)**: Immediate reactive reflexes, obstacle steering, pedestrian avoidance, and transactional greetings executed in sub-millisecond cycles.
-   - **System-2 Deliberative Tick (Slow)**: Deep reflection, financial goal optimization, romantic dating proposals, company founding, and parliamentary voting based on persistent episodic memory.
-2. **ECS Spatial Hashing Grid**:
-   - Decouples agent cognitive state from 3D geometry with an O(1) spatial neighborhood hash grid, eliminating O(n²) pairwise calculation bottlenecks.
-3. **Metropolis Event Bus**:
-   - High-throughput thread-safe pub/sub bus with topic-based event routing, UUID trace indexing, and rolling telemetry replay.
-
----
-
-## 🎵 Zero-Asset Procedural Web Audio Engine
-
-ALPURIS OS incorporates a completely zero-dependency, procedural Web Audio sound synthesizer operating directly in the browser via native `AudioContext` nodes (zero MP3/WAV files required):
-
-- **Monsoon Rain Ambient Generator**: Synthesizes continuous pink noise buffers routed through a tunable `BiquadFilterNode` (Bandpass @ 950Hz, Q: 1.3) with dynamic rain intensity scaling.
-- **Resonant Distant Thunder**: Sub-bass dual-envelope oscillator (85Hz → 28Hz sweep) with exponential gain decay triggered in exact synchronization with directional lightning flashes.
-- **Metro Electric Kinetic Hum**: Dual stacked sine and sawtooth oscillators (54Hz sub-bass + 108.5Hz harmonic beat frequency) passed through a low-pass filter, generating subtle urban kinetic vibrations.
-
----
-
-## Discoverability Keywords
-
-ALPURIS OS is built for developers searching for **local-first AI agents**, **multi-agent simulation**, **agentic AI worlds**, **autonomous agent operating systems**, **AI city simulation**, **WebGL agent visualization**, **cognitive architecture**, **digital twin simulation**, and **production-tested Python agent runtimes**.
-
-Use ALPURIS OS when you want a visible, inspectable runtime for autonomous citizens, world state, city-scale events, and commandable multi-agent behavior without depending on a hosted black-box platform.
-
-## 90-Second Demo Path
-
-A visitor should be able to see the project before reading the full architecture.
-
-1. Install and start the local server:
-
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   pip install -e .
-   python3 server.py
-   ```
-
-2. Open `http://localhost:9090`.
-3. Verify the city is alive by checking:
-   - the 3D WebGL voxel city renders in the browser
-   - `/api/state` returns the current world state
-   - `/api/world/info` returns the metropolis metadata
-   - `/api/citizen/profile?id=0` returns a citizen profile
-4. Run the production suite:
-
-   ```bash
-   python3 -m pytest -q
-   ```
-
-Expected local baseline: **35 tests passing**.
-
-### What to Show in Public Demos
-
-- 10-20 seconds: open the city and move through the 3D environment.
-- 10-20 seconds: show one citizen dossier and live cognitive state.
-- 10-20 seconds: trigger or observe a city event.
-- 10-20 seconds: show the test suite passing.
-
-This makes the large claim tangible: ALPURIS OS is not just a concept README; it is a runnable multi-agent city runtime.
-
-## 🚀 Quickstart
-
-### Prerequisites
-- Python 3.10+
-- Node.js (optional, for asset linting)
-- Modern web browser with WebGL2 support
-
-### Installation
 ```bash
-# Clone the repository
 git clone https://github.com/lalithbuilds/alpuris-os.git
 cd alpuris-os
 
@@ -174,7 +60,7 @@ For Docker Compose, `metropolis_data` persists the database across container rec
 Monitor `GET /api/health` for readiness, the last published tick and paused/offline status.
 The dashboard does not provide user authentication; keep it behind a trusted local connection.
 
----
+Open `http://127.0.0.1:9090` in a WebGL2-capable browser. To require Bearer auth on mutating `POST` routes, set `ALPURIS_TOKEN`.
 
 ## 🧪 Regression Tests
 
@@ -185,7 +71,7 @@ The suite creates temporary simulation state and never connects to a running das
 
 ---
 
-## 📡 REST & Streaming APIs
+## HTTP & SSE Endpoints
 
 | Endpoint | Method | Description |
 |---|---|---|
@@ -198,7 +84,7 @@ The suite creates temporary simulation state and never connects to a running das
 
 ---
 
-## 🌐 Web-of-Trust & Provenance
+## Honest Limitations
 
 - **Creator & Lead Architect**: [Lalith Alpuri](https://github.com/lalithbuilds) (`@lalithbuilds`)
 - **Flagship Repository**: [https://github.com/lalithbuilds/alpuris-os](https://github.com/lalithbuilds/alpuris-os)

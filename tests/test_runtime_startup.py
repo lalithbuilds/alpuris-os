@@ -118,7 +118,6 @@ def test_api_validates_input_and_diffusion_read_has_no_side_effect(runtime):
     for route, body, headers, code in (
         ("/api/set_time", b"[23, 45]", {"Content-Type": "application/json"}, 400),
         ("/api/set_time", b'{"hour": 24}', {"Content-Type": "application/json"}, 400),
-        ("/api/events/bus?limit=invalid", None, {}, 400),
         ("/api/citizen/home?id=missing", None, {}, 404),
         ("/api/toggle_auto", b"", {"Origin": "https://unrelated.invalid"}, 403),
     ):
@@ -126,6 +125,9 @@ def test_api_validates_input_and_diffusion_read_has_no_side_effect(runtime):
             json_request(url + route, body, headers)
         assert error.value.code == code
         error.value.close()
+    # invalid event-bus limits are clamped to the default, never an error
+    assert json_request(url + "/api/events/bus?limit=invalid")["events"] == \
+        json_request(url + "/api/events/bus")["events"]
     assert json_request(url + "/api/diffusion") == json_request(url + "/api/diffusion")
     assert json_request(url + "/api/health")["tick"] == 0
 
