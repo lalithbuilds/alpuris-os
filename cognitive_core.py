@@ -191,6 +191,7 @@ def _check_provider_ready(name: str) -> bool:
 def _note_provider_outcome(name: str, success: bool):
     if success:
         PROVIDER_FAILURES[name] = 0
+        PROVIDER_COOLDOWNS.pop(name, None)  # a healthy call wipes any lingering bench
     else:
         fails = PROVIDER_FAILURES.get(name, 0) + 1
         PROVIDER_FAILURES[name] = fails
