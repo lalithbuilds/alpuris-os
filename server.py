@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from typing import Any, Dict, List, Set, Optional
 
 from runtime_paths import DB_PATH, STATIC_ROOT, LIVE_SCREEN_PATH
+import cognitive_core
 import hmac
 from urllib.parse import urlparse, parse_qs, unquote
 from typing import Any, Dict, List, Set, Optional
@@ -3612,6 +3613,8 @@ class WorldHandler(BaseHTTPRequestHandler):
             return self._send_json({"error": "Too many query parameters"}, 400)
         if parsed.path in ("/", "/index.html"):
             self._dashboard()
+        elif parsed.path == "/api/llm/stats":
+            self._send_json(cognitive_core.llm_grid_snapshot())
         elif parsed.path == "/api/health":
             with TELEMETRY_LOCK:
                 tick = LAST_TELEMETRY.get("tick")

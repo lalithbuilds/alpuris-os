@@ -175,6 +175,48 @@ def _openrouter_gate() -> float:
 def _openrouter_note_key_exhausted(key: str):
     _OR_KEY_USED[key[:12]] = (time.strftime("%Y-%m-%d", time.gmtime()), OPENROUTER_DAILY_CAP_PER_KEY)
 
+
+def llm_grid_snapshot() -> Dict[str, Any]:
+    """Observability for the inference power grid: per-provider state, budgets,
+    cooldowns. Contains no secret material — keys appear only as ordinals."""
+    now = time.time()
+
+    def provider(name: str, has_key: bool, **extra):
+        cd = PROVIDER_COOLDOWNS.get(name, 0.0)
+        state = "cooldown" if now < cd else ("no_key" if not has_key else "ready")
+        snap = {"state": state, "failures": PROVIDER_FAILURES.get(name, 0)}
+        if now < cd:
+            snap["cooldown_remaining_s"] = round(cd - now, 1)
+        snap.update(extra)
+        return snap
+
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    or_keys = []
+    for i, k in enumerate(OPENROUTER_KEYS, 1):
+        used_date, used = _OR_KEY_USED.get(k[:12], ("", 0))
+        if used_date != today:
+            used = 0
+        or_keys.append({"key": f"#{i}", "used_today": used,
+                        "cap": OPENROUTER_DAILY_CAP_PER_KEY,
+                        "exhausted": used >= OPENROUTER_DAILY_CAP_PER_KEY})
+    gate_timeout = _openrouter_gate()
+    return {
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "providers": {
+            "nvidia": provider("nvidia", bool(NVIDIA_KEYS), keys=len(NVIDIA_KEYS),
+                               action_model=NVIDIA_ACTION_MODEL, governance_model=GOVERNANCE_MODEL),
+            "openrouter": provider("openrouter", bool(OPENROUTER_KEYS), keys=or_keys,
+                                   pool_size=len(OPENROUTER_MODELS), gate_open=gate_timeout > 0.0),
+            "omniroute": provider("omniroute", bool(OMNIROUTE_API_KEY)),
+            "krutrim": provider("krutrim", bool(KRUTRIM_API_KEY)),
+            "sarvam": provider("sarvam", bool(SARVAM_API_KEY)),
+            "lumino": provider("lumino", bool(LUMINO_AI_API_KEY)),
+            "opencode_cli_bridge": {"state": "ready" if OPENCODE_CLI_BRIDGE else "disabled",
+                                    "model": OPENCODE_CLI_MODEL},
+        },
+        "model_cooldowns": {m: round(cd - now, 1) for m, cd in MODEL_COOLDOWNS.items() if now < cd},
+    }
+
 class WorldClock:
     def __init__(self, start_hour: int = 9, start_minute: int = 0):
         self.day = 1
