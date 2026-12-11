@@ -17,6 +17,8 @@ Built and maintained by [Lalith Alpuri](https://github.com/lalithbuilds) ([profi
 2. **Test-verified**: Every route, auth check, and simulation invariant is covered by automated tests in CI (see [CI workflow](.github/workflows/ci.yml)).
 3. **Local-first privacy**: Binds to `127.0.0.1:9090` by default, supports `ALPURIS_TOKEN` Bearer auth on all mutating `POST` routes, routes runtime artifacts to `data/`, and emits zero telemetry.
 
+**ALPURIS is the only actively-maintained, fully-offline, zero-API-key agent world in its class — Stanford's generative_agents repo has been dormant since Aug 2024 (22,475 stars are paper legacy), and a16z's ai-town requires a Convex account and self-declares stability issues above ~75 characters (its README), while ALPURIS runs 100 citizens locally from a bare clone.**
+
 ---
 
 ## Visual Showcase & Demo
@@ -61,6 +63,40 @@ python3 -m pytest -q
 
 ---
 
+## MCP Control Plane
+
+`mcp_server/` exposes the HTTP API above as a Model Context Protocol (MCP) server over JSON-RPC 2.0 stdio — pure standard library, zero dependencies, with the MCP initialize handshake enforced and 10-second request timeouts surfaced as JSON-RPC errors.
+
+```bash
+python3 -m mcp_server.server   # run from the repo root; reads ALPURIS_URL / ALPURIS_TOKEN
+```
+
+| Tool | HTTP call | Description |
+| :--- | :--- | :--- |
+| `alpuris_city_info` | `GET /api/world/info` | Runtime metadata: city name, engine version, citizen & sector counts. |
+| `alpuris_world_state` | `GET /api/state` | Full world snapshot (economy, stock index, weather, conversations). |
+| `alpuris_citizen_profile` | `GET /api/citizen/profile?id=` | Citizen dossier (wallet, energy, cognitive state). |
+| `alpuris_events` | `GET /api/events/bus` | Event bus entries with optional `topic` filter. |
+| `alpuris_command` | `POST /api/command` | Executive dispatch (`broadcast`, `step`, `macro_event`, …); sends `Authorization: Bearer $ALPURIS_TOKEN` only when the env var is set. |
+
+Register it with an MCP client (`ALPURIS_TOKEN` is optional — set it only when the city server requires Bearer auth on `POST` routes):
+
+```json
+{
+  "mcpServers": {
+    "alpuris": {
+      "command": "python3",
+      "args": ["-m", "mcp_server.server"],
+      "env": {
+        "ALPURIS_URL": "http://127.0.0.1:9090"
+      }
+    }
+  }
+}
+```
+
+---
+
 ## Honest Limitations
 
 - **No dedicated `/api/stocks` route**: Stock index data is included inside `/api/state` and `/api/stream`.
@@ -69,9 +105,9 @@ python3 -m pytest -q
 
 ---
 
-## Competitive Comparison (Stars as of 2026-12-05)
+## Competitive Comparison (Stars as of 2026-12-11)
 
-| Feature | **ALPURIS OS** | Stanford `generative_agents` (22,453 ★) | `a16z/ai-town` (10,897 ★) | `AgentSociety` (1,433 ★) |
+| Feature | **ALPURIS OS** | Stanford `generative_agents` (22,475 ★) | `a16z/ai-town` (10,916 ★) | `AgentSociety` (1,433 ★) |
 | :--- | :---: | :---: | :---: | :---: |
 | **Dependencies** | **Zero (pure Python stdlib + vendored Three.js)** | Python + OpenAI API | Node/TS + Convex + OpenAI | Heavy Python + DB + LLM stack |
 | **Offline / No API Keys** | **Yes (LLM keys optional)** | No (requires OpenAI key) | No (requires Convex + OpenAI) | Requires LLM APIs |

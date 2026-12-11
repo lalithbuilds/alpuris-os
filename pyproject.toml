@@ -69,7 +69,7 @@ Documentation = "https://github.com/lalithbuilds/alpuris-os#readme"
 
 [tool.pytest.ini_options]
 minversion = "7.0"
-testpaths = ["tests"]
+testpaths = ["tests", "mcp_server"]
 python_files = ["test_*.py"]
 
 [tool.ruff]
