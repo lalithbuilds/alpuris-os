@@ -49,8 +49,18 @@ neural = [
 ]
 
 [project.scripts]
-alpuris = "server:run_server"
-metropolis = "server:run_server"
+alpuris = "ray_agent_world.server:run_server"
+metropolis = "ray_agent_world.server:run_server"
+
+
+[tool.setuptools]
+packages = ["ray_agent_world"]
+
+[tool.setuptools.package-dir]
+ray_agent_world = "."
+
+[tool.setuptools.package-data]
+ray_agent_world = ["static/**/*", "templates/*"]
 
 [project.urls]
 Homepage = "https://github.com/lalithbuilds/alpuris-os"
