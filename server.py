@@ -558,7 +558,7 @@ class WorldHandler(SimpleHTTPRequestHandler):
             info = {
                 "metropolis_name": os.getenv("METROPOLIS_NAME", "Alpuris OS — Living Agent Metropolis"),
                 "city_name": os.getenv("METROPOLIS_SHORT_NAME", "Alpuris"),
-                "version": "4.6.0",
+                "version": "4.6.1",
                 "total_citizens": len(WORLD.personas),
                 "total_sectors": len(ZONE_METADATA),
                 "engine": "Alpuris OS Engine by Lalith Alpuri"
