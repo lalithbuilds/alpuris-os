@@ -8,7 +8,7 @@
 
 ## Headless Demo Command
 
-Run a single 100-citizen simulation step headlessly and print citizen count and GDP telemetry without starting the HTTP server:
+Run a single 100-citizen simulation step headlessly and print citizen count and tick number without starting the HTTP server:
 
 ```bash
 python3 -c "import world_engine; w = world_engine.LivingWorld(); state = w.step(); print('citizens:', len(w.personas), 'tick:', w.tick_count)"

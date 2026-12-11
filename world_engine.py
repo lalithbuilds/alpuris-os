@@ -1,8 +1,8 @@
 """
 Bengaluru Living Agent Metropolis Engine (Namma Bengaluru)
-- 100 Autonomous Citizens executing concurrently across 16 Iconic Bengaluru Sectors
+- 100 Autonomous Citizens executing concurrently across 23 Iconic Bengaluru Sectors
 - Real GPS Coordinates, Namma Metro Transit Lines, Silk Board Traffic Bottlenecks
-- Living INR (₹) Economy + BLR-TECH-30 Stock Market & Startup Valuation Index
+- Living INR (₹) Economy + BLR-TECH-30 Stock Market & Startup Valuation Index (currently 8 seeded tickers)
 - Dynamic Real-Time Weather (Breeze, Monsoons, Lake Alerts) & Traffic Congestion Engine
 - Namma Radio 91.1 FM Autonomous Broadcasts (RJ Disha & RJ Raaj)
 - Municipal City Council Voting & The Bengaluru Chronicle Automated Tabloid
@@ -143,7 +143,7 @@ CITY_BILLS = [
     {"id": "BILL_104", "title": "Cubbon Park Weekend Motor Ban", "status": "PASSED", "yes_votes": 88, "no_votes": 12, "desc": "Total vehicle prohibition in Cubbon Park on Saturdays and Sundays."}
 ]
 
-# BLR-TECH-30 Stock Market & Startup Index
+# BLR-TECH-30 Stock Market & Startup Index — currently 8 seeded tickers (index name kept for continuity)
 INITIAL_STOCKS = [
     {"symbol": "INFX", "name": "Infosys Tech Ltd", "price": 1585.0, "change": "+1.4%", "sector": "IT & Cloud", "volume": "1.2M"},
     {"symbol": "ZROD", "name": "Zerodha Broking", "price": 4250.0, "change": "+2.1%", "sector": "Fintech", "volume": "840K"},
@@ -654,7 +654,7 @@ class LivingWorld:
         return {"status": "triggered", "event": desc}
 
     def _update_stock_market(self):
-        """Simulates the BLR-TECH-30 Stock Market fluctuations with Ornstein-Uhlenbeck mean-reversion."""
+        """Simulates the BLR-TECH-30 Stock Market fluctuations (8 seeded tickers) with Ornstein-Uhlenbeck mean-reversion."""
         theta = 0.08   # Rate of mean reversion toward fundamental anchor
         sigma = 0.025  # Gaussian volatility scale
         for stock in self.stocks:

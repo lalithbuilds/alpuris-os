@@ -25,7 +25,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUB_INFO = {
     "metropolis_name": "Alpuris OS — Living Agent Metropolis",
     "city_name": "Alpuris",
-    "version": "4.5-PRO",
+    "version": "4.6.0",
     "total_citizens": 100,
     "total_sectors": 23,
     "engine": "Alpuris OS Engine by Lalith Alpuri",

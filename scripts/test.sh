@@ -7,5 +7,5 @@ if [ -d ".venv" ]; then
     source .venv/bin/activate
 fi
 
-python3 -m pytest tests/test_production_suite.py -v
+python3 -m pytest -v
 echo "✓ All production test suites passed!"

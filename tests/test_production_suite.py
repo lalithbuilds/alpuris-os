@@ -859,7 +859,7 @@ class TestOrnsteinUhlenbeckAndMacroFlow(unittest.TestCase):
             data = json.loads(resp.read().decode())
             self.assertIn("metropolis_name", data)
             self.assertIn("version", data)
-            self.assertTrue(data["version"].startswith("4.") and "PRO" in data["version"])
+            self.assertEqual(data["version"], "4.6.0")
 
     def test_citizen_profile_api_route(self):
         """Verify /api/citizen/profile returns full citizen profile with name, role, and department."""
