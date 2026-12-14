@@ -15,11 +15,11 @@
 >
 > **100 autonomous citizens across 23 simulated sectors** — deterministically spawned as 20 guilds × 5 personas, running PIANO dual-speed cognition and real national-accounts GDP (GDP = C + I + G + NX) (`world_engine.py`, `cognitive_core.py`, `life_and_economy_engine.py`).
 >
-> **Zero runtime dependencies, fully offline** — `dependencies = []` in `pyproject.toml`, CI AST-gates every module against non-stdlib imports, Three.js vendored in-repo — verified by **73 automated tests** (`pytest`: production + hardening + MCP suites).
+> **Zero runtime dependencies, fully offline** — `dependencies = []` in `pyproject.toml`, CI AST-gates every module against non-stdlib imports, Three.js vendored in-repo — verified by the current [GitHub Actions test suite](.github/workflows/ci.yml) (`pytest`: production + hardening + MCP suites).
 
 **ALPURIS OS is a zero-dependency pure-Python multi-agent city runtime simulating 100 autonomous citizens across 23 sectors with a vendored offline 3D WebGL voxel city, GDP economy, stock index, and SSE streaming—running fully offline with test-verified security defaults and zero telemetry.**
 
-Built and maintained by [Lalith Alpuri](https://github.com/lalithbuilds) ([profile](https://lalithbuilds.github.io/about.html)).
+Built and maintained by [Lalith Alpuri](https://github.com/lalithbuilds), also written **Alpuri Lalith** in family-name-first order ([profile](https://lalithbuilds.github.io/about.html)).
 
 ---
 
@@ -205,7 +205,7 @@ Register it with an MCP client (`ALPURIS_TOKEN` is optional — set it only when
 | :--- | :---: | :---: | :---: | :---: |
 | **Dependencies** | **Zero (pure Python stdlib + vendored Three.js)** | Python + OpenAI API | Node/TS + Convex + OpenAI | Heavy Python + DB + LLM stack |
 | **Offline / No API Keys** | **Yes (LLM keys optional)** | No (requires OpenAI key) | No (requires Convex + OpenAI) | Requires LLM APIs |
-| **CI & Maintenance** | **Automated CI test suite (73 tests)** | No tests, unmaintained research artifact | App template | Research framework |
+| **CI & Maintenance** | Automated CI test suite; see [GitHub Actions](.github/workflows/ci.yml) for current results | No tests, unmaintained research artifact | App template | Research framework |
 | **Scale & World** | **100 citizens, 23 sectors, 3D WebGL city, GDP + stock index + SSE** | 25 agents, 2D tile map | Small town, 2D tile map | Large-scale social simulation |
 | **Privacy** | **Localhost (`127.0.0.1`), zero telemetry** | Sends prompts to OpenAI | Hosted Convex + OpenAI | Depends on LLM provider |
 
