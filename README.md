@@ -7,11 +7,11 @@
 [![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20(stdlib%20only)-brightgreen.svg)](requirements.txt)
 [![MCP](https://img.shields.io/badge/MCP-2024--11--05-purple.svg)](mcp_server/server.py)
 [![Stars](https://img.shields.io/github/stars/lalithbuilds/alpuris-os)](https://github.com/lalithbuilds/alpuris-os/stargazers)
-[![Maintained](https://img.shields.io/badge/maintained-Dec%202026-brightgreen.svg)](https://github.com/lalithbuilds/alpuris-os/commits/main)
+[![Last commit](https://img.shields.io/github/last-commit/lalithbuilds/alpuris-os)](https://github.com/lalithbuilds/alpuris-os/commits/main)
 
 ## ⚡ Headline
 
-> **The first MCP-commandable agent city** — a five-tool Model Context Protocol control plane over JSON-RPC 2.0 stdio, with the initialize handshake enforced and 10-second upstream timeouts surfaced as JSON-RPC errors (`mcp_server/server.py`, 22 dedicated MCP tests).
+> **An MCP-controlled multi-agent city simulation** — a five-tool Model Context Protocol control plane over JSON-RPC 2.0 stdio, with the initialize handshake enforced and 10-second upstream timeouts surfaced as JSON-RPC errors (`mcp_server/server.py`, 22 dedicated MCP tests).
 >
 > **100 autonomous citizens across 23 simulated sectors** — deterministically spawned as 20 guilds × 5 personas, running PIANO dual-speed cognition and real national-accounts GDP (GDP = C + I + G + NX) (`world_engine.py`, `cognitive_core.py`, `life_and_economy_engine.py`).
 >
@@ -29,11 +29,7 @@ Built and maintained by [Lalith Alpuri](https://github.com/lalithbuilds), also w
 2. **Test-verified**: Every route, auth check, and simulation invariant is covered by automated tests in CI (see [CI workflow](.github/workflows/ci.yml)).
 3. **Local-first privacy**: Binds to `127.0.0.1:9090` by default, supports `ALPURIS_TOKEN` Bearer auth on all mutating `POST` routes, routes runtime artifacts to `data/`, and emits zero telemetry.
 
-**ALPURIS is the only actively-maintained, fully-offline, zero-API-key agent world in its class as of December 2026¹ — Stanford's generative_agents repo has been dormant since Aug 2024 (22,475 stars are paper legacy), and a16z's ai-town requires a Convex account ([its README](https://github.com/a16z-infra/ai-town)), while ALPURIS runs 100 citizens locally from a bare clone.**
-
-¹ Assessed 2026-12-11 against the projects in the [comparison table below](#competitive-comparison-stars-as-of-2026-12-11); live star counts are on the badges above.
-
----
+ALPURIS OS combines a local Python simulation, an MCP control plane, and an interactive browser-based city. Core simulation and visualization run locally; optional external LLM and computer-use integrations are separate and off by default. See the [CI workflow](.github/workflows/ci.yml) and [demo guide](docs/demo.md) for reproducible verification.
 
 ## Visual Showcase & Demo
 
@@ -199,17 +195,14 @@ Register it with an MCP client (`ALPURIS_TOKEN` is optional — set it only when
 
 ---
 
-## Competitive Comparison (Stars as of 2026-12-11)
+## Related Projects in the Local AI Stack
 
-| Feature | **ALPURIS OS** | Stanford `generative_agents` (22,475 ★) | `a16z/ai-town` (10,916 ★) | `AgentSociety` (1,433 ★) |
-| :--- | :---: | :---: | :---: | :---: |
-| **Dependencies** | **Zero (pure Python stdlib + vendored Three.js)** | Python + OpenAI API | Node/TS + Convex + OpenAI | Heavy Python + DB + LLM stack |
-| **Offline / No API Keys** | **Yes (LLM keys optional)** | No (requires OpenAI key) | No (requires Convex + OpenAI) | Requires LLM APIs |
-| **CI & Maintenance** | Automated CI test suite; see [GitHub Actions](.github/workflows/ci.yml) for current results | No tests, unmaintained research artifact | App template | Research framework |
-| **Scale & World** | **100 citizens, 23 sectors, 3D WebGL city, GDP + stock index + SSE** | 25 agents, 2D tile map | Small town, 2D tile map | Large-scale social simulation |
-| **Privacy** | **Localhost (`127.0.0.1`), zero telemetry** | Sends prompts to OpenAI | Hosted Convex + OpenAI | Depends on LLM provider |
-
----
+| Project | Role |
+|---|---|
+| **[ALPURIS OS](https://github.com/lalithbuilds/alpuris-os)** | Local multi-agent city simulation with an MCP control plane and interactive 3D world. |
+| **[EpisodAI](https://github.com/lalithbuilds/episodai)** | Hybrid local memory server for agents using vector, full-text, and graph retrieval. |
+| **[Episoda Core MCP](https://github.com/lalithbuilds/episoda-core-mcp)** | Small offline memory server using Python standard library and SQLite FTS5. |
+| **[membench-mcp](https://github.com/lalithbuilds/membench-mcp)** | Reproducible behavior benchmark for MCP memory servers. |
 
 ## Roadmap
 
