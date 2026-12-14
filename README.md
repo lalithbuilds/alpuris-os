@@ -71,7 +71,7 @@ python3 -m pytest -q
 - [🏗 Architecture](#-architecture)
 - [🆕 What's new in 4.6.0](#-whats-new-in-460)
 - [Honest Limitations](#honest-limitations)
-- [Competitive Comparison (Stars as of 2026-12-11)](#competitive-comparison-stars-as-of-2026-12-11)
+- [Related Projects in the Local AI Stack](#related-projects-in-the-local-ai-stack)
 - [Roadmap](#roadmap)
 - [License](#license)
 
