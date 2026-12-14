@@ -23,6 +23,7 @@ import threading
 from http.server import ThreadingHTTPServer
 from typing import Dict, Any, Set
 import unittest
+import tomllib
 import pytest
 
 # Ensure ray_agent_world root and parent directory are on sys.path
@@ -859,7 +860,9 @@ class TestOrnsteinUhlenbeckAndMacroFlow(unittest.TestCase):
             data = json.loads(resp.read().decode())
             self.assertIn("metropolis_name", data)
             self.assertIn("version", data)
-            self.assertEqual(data["version"], "4.6.0")
+            with open(os.path.join(PROJECT_ROOT, "pyproject.toml"), "rb") as project_file:
+                expected_version = tomllib.load(project_file)["project"]["version"]
+            self.assertEqual(data["version"], expected_version)
 
     def test_citizen_profile_api_route(self):
         """Verify /api/citizen/profile returns full citizen profile with name, role, and department."""
